@@ -1,0 +1,16 @@
+# Runtime config & API keys (never commit)
+UsageWidget.ini
+raw_*.txt
+
+# Build artifacts
+*.exe
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Temporary previews / logs
+*.bmp
+*.log
