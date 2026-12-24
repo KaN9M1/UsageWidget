@@ -1,5 +1,7 @@
 # UsageWidget
 
+**中文** | [English](README.en.md)
+
 超轻量级 Windows 原生 Win32 桌面悬浮窗，用于实时监控常见 AI 编程/对话工具的额度与 API 余额。
 
 - **单文件、零运行时依赖**：原生 C++ / Win32 + WinHTTP + WIC，静态 CRT 编译，体积约 **340 KB**。
@@ -64,6 +66,6 @@ build.bat
 
 ---
 
-## License
+## 许可证
 
-[MIT](LICENSE)
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX: `LicenseRef-MITNC-1.0`），属于源码可用（source-available）协议。
