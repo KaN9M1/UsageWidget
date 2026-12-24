@@ -1,6 +1,7 @@
 # Runtime config & API keys (never commit)
 UsageWidget.ini
 raw_*.txt
+muse-usage.json
 
 # Build artifacts
 *.exe

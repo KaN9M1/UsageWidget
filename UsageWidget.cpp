@@ -810,6 +810,97 @@ static bool ExtractAntigravity(const JVal& root, std::vector<Item>& out) {
     return !out.empty();
 }
 
+static time_t ParseMuseTime(const std::string& s) {
+    int Y, M, D, h = 0, m = 0; double sec = 0;
+    int got = sscanf_s(s.c_str(), "%d-%d-%d %d:%d:%lf", &Y, &M, &D, &h, &m, &sec);
+    if (got < 3) return ParseIso(s);
+    struct tm t = {}; t.tm_year = Y - 1900; t.tm_mon = M - 1; t.tm_mday = D;
+    t.tm_hour = h; t.tm_min = m; t.tm_sec = (int)sec;
+    // 识别常见末尾时区缩写（如 "2026-12-30 01:41 HKT"）
+    int tzOffMin = 99999;
+    if (s.find("HKT") != std::string::npos || s.find("CST") != std::string::npos ||
+        s.find("SGT") != std::string::npos || s.find("BJT") != std::string::npos) tzOffMin = 8 * 60;
+    else if (s.find("JST") != std::string::npos || s.find("KST") != std::string::npos) tzOffMin = 9 * 60;
+    else if (s.find("UTC") != std::string::npos || s.find("GMT") != std::string::npos) tzOffMin = 0;
+    else if (s.find("PDT") != std::string::npos) tzOffMin = -7 * 60;
+    else if (s.find("PST") != std::string::npos) tzOffMin = -8 * 60;
+    else if (s.find("EDT") != std::string::npos) tzOffMin = -4 * 60;
+    else if (s.find("EST") != std::string::npos) tzOffMin = -5 * 60;
+    if (tzOffMin != 99999) return _mkgmtime(&t) - (time_t)tzOffMin * 60;
+    t.tm_isdst = -1;
+    return mktime(&t);
+}
+
+static std::wstring FormatTokensNum(double n) {
+    wchar_t b[32];
+    auto fmt = [&](double val, const wchar_t* unit) {
+        if (std::fabs(val - std::round(val)) < 0.05) swprintf_s(b, L"%.0f%s", val, unit);
+        else swprintf_s(b, L"%.1f%s", val, unit);
+    };
+    if (n >= 1e9) fmt(n / 1e9, L"B");
+    else if (n >= 1e6) fmt(n / 1e6, L"M");
+    else if (n >= 1e3) fmt(n / 1e3, L"K");
+    else swprintf_s(b, L"%.0f", n);
+    return b;
+}
+
+static bool ExtractMuse(const JVal& root, Result& r) {
+    const JVal* weekly = root.get("weekly");
+    const JVal* perm = root.get("permanent");
+    if ((!weekly || weekly->t != JVal::Obj) && (!perm || perm->t != JVal::Obj)) return false;
+    if (auto p = root.get("plan")) if (p->t == JVal::Str && !p->s.empty()) {
+        r.extra = r.extraEn = ToWide(p->s);
+    }
+    auto getRemain = [](const JVal* obj) -> double {
+        double rem = NAN;
+        if (auto rp = obj->get("remainingPercent")) NumOf(*rp, rem);
+        if (std::isnan(rem)) {
+            double used = NAN;
+            if (auto up = obj->get("usedPercent")) NumOf(*up, used);
+            if (!std::isnan(used)) rem = 100.0 - used;
+        }
+        return rem;
+    };
+    if (weekly && weekly->t == JVal::Obj) {
+        double rem = getRemain(weekly);
+        if (!std::isnan(rem)) {
+            Item it;
+            it.label = L"每周";
+            it.labelEn = L"Weekly";
+            it.remain = std::min(100.0, std::max(0.0, rem));
+            const JVal* rs = weekly->get("reset");
+            if (!rs) rs = root.get("weeklyReset");
+            if (rs) {
+                if (rs->t == JVal::Str) it.reset = ParseMuseTime(rs->s);
+                else it.reset = TimeOf(*rs);
+            }
+            r.items.push_back(std::move(it));
+        }
+    }
+    if (perm && perm->t == JVal::Obj) {
+        double rem = getRemain(perm);
+        if (!std::isnan(rem)) {
+            Item it;
+            it.label = L"永久";
+            it.labelEn = L"Permanent";
+            it.remain = std::min(100.0, std::max(0.0, rem));
+            double tok = NAN, tot = NAN;
+            if (auto tk = perm->get("remainingTokens")) NumOf(*tk, tok);
+            if (auto tt = perm->get("totalTokens")) NumOf(*tt, tot);
+            if (std::isnan(tot)) if (auto lt = perm->get("limitTokens")) NumOf(*lt, tot);
+            if (std::isnan(tot) && !std::isnan(tok) && rem > 0.0) tot = tok / (rem / 100.0);
+            if (!std::isnan(tok) && tok >= 0) {
+                if (!std::isnan(tot) && tot > 0)
+                    it.subText = it.subTextEn = FormatTokensNum(tok) + L" / " + FormatTokensNum(tot);
+                else
+                    it.subText = it.subTextEn = FormatTokensNum(tok) + L" tokens";
+            }
+            r.items.push_back(std::move(it));
+        }
+    }
+    return !r.items.empty();
+}
+
 static Result FetchCli(const std::wstring& cmd, const std::wstring& rawPath) {
     Result r;
     std::string out; DWORD code = 0; bool timedOut = false;
@@ -822,7 +913,7 @@ static Result FetchCli(const std::wstring& cmd, const std::wstring& rawPath) {
     for (int tries = 0; tries < 50 && (j = out.find_first_of("{[", j)) != std::string::npos; ++tries, ++j) {
         JVal root; JParser P{ out.data() + j, out.data() + out.size() };
         if (!P.parse(root)) continue;
-        if (!ExtractAntigravity(root, r.items)) Extract(root, "", "", r.items);
+        if (!ExtractAntigravity(root, r.items) && !ExtractMuse(root, r)) Extract(root, "", "", r.items);
         if (!r.items.empty()) { r.ok = true; r.dataTime = time(nullptr); return r; }
     }
     std::wstring tool = cmd.substr(0, cmd.find(L' '));
@@ -885,10 +976,13 @@ enum {
     ID_MOVE_DOWN_BASE = 250,
     ID_MOVE_TOP_BASE = 300,
     ID_MOVE_BOTTOM_BASE = 350,
-    ID_BG_ALPHA_BASE = 400
+    ID_BG_ALPHA_BASE = 400,
+    ID_REFRESH_MIN_BASE = 450
 };
 static const int BG_ALPHA_PCTS[] = { 100, 85, 70, 50, 30, 15, 0 };
 static const int BG_ALPHA_COUNT = (int)(sizeof(BG_ALPHA_PCTS) / sizeof(BG_ALPHA_PCTS[0]));
+static const int REFRESH_MINS[] = { 1, 3, 5, 10, 15, 30, 60 };
+static const int REFRESH_MIN_COUNT = (int)(sizeof(REFRESH_MINS) / sizeof(REFRESH_MINS[0]));
 
 static int S(int v) { return MulDiv(v, (int)g_dpi, 96); }
 
@@ -1430,6 +1524,24 @@ static bool PickBgImage(HWND hw) {
 static void ShowMenu(HWND hw, int x, int y) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_REFRESH, Tr(L"立即刷新\tDouble-click", L"Refresh now\tDouble-click"));
+    HMENU mInt = CreatePopupMenu();
+    bool matchedMin = false;
+    for (int i = 0; i < REFRESH_MIN_COUNT; ++i) {
+        bool chk = (g_cliMin == REFRESH_MINS[i]);
+        if (chk) matchedMin = true;
+        wchar_t lbl[48];
+        if (g_en) swprintf_s(lbl, L"%d min", REFRESH_MINS[i]);
+        else swprintf_s(lbl, L"%d 分钟", REFRESH_MINS[i]);
+        AppendMenuW(mInt, MF_STRING | (chk ? MF_CHECKED : 0), ID_REFRESH_MIN_BASE + i, lbl);
+    }
+    if (!matchedMin) {
+        wchar_t lbl[48];
+        if (g_en) swprintf_s(lbl, L"Current (%d min)", g_cliMin);
+        else swprintf_s(lbl, L"当前 (%d 分钟)", g_cliMin);
+        AppendMenuW(mInt, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(mInt, MF_STRING | MF_CHECKED | MF_GRAYED, 0, lbl);
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)mInt, Tr(L"刷新间隔", L"Refresh interval"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     int enabledCount = 0;
     for (const auto& s : g_src) if (s.enabled) ++enabledCount;
@@ -1552,6 +1664,11 @@ static LRESULT CALLBACK WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                 g_src.push_back(std::move(tmp));
                 SaveOrder(); Relayout();
             }
+            return 0;
+        }
+        if (id >= ID_REFRESH_MIN_BASE && id < ID_REFRESH_MIN_BASE + REFRESH_MIN_COUNT) {
+            g_cliMin = REFRESH_MINS[id - ID_REFRESH_MIN_BASE];
+            IniSetInt(L"General", L"CliRefreshMinutes", g_cliMin);
             return 0;
         }
         if (id >= ID_BG_ALPHA_BASE && id < ID_BG_ALPHA_BASE + BG_ALPHA_COUNT) {

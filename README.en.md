@@ -1,48 +1,148 @@
+<div align="center">
+
+<img src="assets/icon.png" width="84" alt="UsageWidget Icon" />
+
 # UsageWidget
 
 [中文](README.md) | **English**
 
-An ultra-lightweight native Win32 desktop widget for Windows to monitor AI coding/chat quotas and API balances in real time.
+An ultra-lightweight native Win32 desktop widget for Windows to monitor AI coding & chat quotas and API balances.
 
-- **Single file, zero runtime dependencies**: Native C++ / Win32 + WinHTTP + WIC, compiled with static CRT (~**340 KB**).
-- **Minimal resource footprint**: Enables Windows EcoQoS efficiency mode and disables IME injection in-process (preventing IME DLL bloat). Measured idle private working set is ~**2.3 MB** with near **0%** idle CPU.
-- **Crisp rendering at any background opacity**: Uses `UpdateLayeredWindow` with dual-background alpha recovery compositing so text and progress bars stay 100% opaque and razor sharp while only the background becomes transparent.
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
+![Language](https://img.shields.io/badge/C%2B%2B-Win32%20%7C%20WinHTTP%20%7C%20WIC-555555?style=flat-square)
+![Size](https://img.shields.io/badge/Binary-~345%20KB-2ea44f?style=flat-square)
+![Memory](https://img.shields.io/badge/RAM-~2.4%20MB-2ea44f?style=flat-square)
+![License](https://img.shields.io/badge/License-MITNC--1.0-orange?style=flat-square)
+
+[Download Latest Release](https://github.com/KaN9M1/UsageWidget/releases/latest) · [Features](#features) · [Meta Muse Scheduled JSON](#meta-muse-data-source--scheduled-json) · [Build from Source](#build-from-source)
+
+</div>
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/preview-dark.png" width="290" alt="Dark Theme" /><br />
+      <sub><b>Dark Theme</b> (Codex / Antigravity / Meta Muse)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/preview-light.png" width="290" alt="Light Theme" /><br />
+      <sub><b>Light Theme</b> (White BG & Black Text)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/preview-alpha.png" width="290" alt="Background Opacity 50%" /><br />
+      <sub><b>50% Background Opacity</b> (Foreground stays 100% crisp)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/preview-bg-en.png" width="290" alt="Custom Background & English" /><br />
+      <sub><b>Custom Background + English UI</b></sub>
+    </td>
+  </tr>
+</table>
+
+<sub>* The checkerboard in the bottom previews is only drawn by the snapshot exporter to illustrate transparency; on your desktop, your wallpaper or windows behind it show through directly.</sub>
 
 ---
 
 ## Features
 
-- **Multiple data sources** (auto-refreshes every 5 minutes; double-click to refresh immediately):
-  | Service | Data Source | Notes |
+- **Single file, zero runtime dependencies**: Native C++ / Win32 + WinHTTP + WIC, compiled with static CRT (~**345 KB**).
+- **Minimal resource footprint**: Enables Windows EcoQoS efficiency mode and disables in-process IME injection (preventing IME DLL bloat). Idle private working set is ~**2.4 MB** with near **0%** idle CPU.
+- **Background-only opacity + anti-aliased rounded corners**: Uses `UpdateLayeredWindow` with dual-background alpha recovery compositing so text, numbers, and progress bars remain 100% opaque while only the background becomes transparent.
+- **5 supported providers**:
+
+  | Service | Data Source | Displayed Metrics |
   | --- | --- | --- |
-  | **Codex** | Live endpoint `chatgpt.com/backend-api/wham/usage` (falls back to `~/.codex/sessions` logs on failure) | Shows 5-hour & weekly remaining quotas and reset countdowns |
-  | **Antigravity** | Official CLI `agy usage --json` | Shows `Gemini 5h / Weekly` and `Claude 5h / Weekly` |
-  | **Meta Muse** | CLI `muse usage --json` (command configurable in ini) | Hidden by default; requires signed-in `muse` CLI |
-  | **DeepSeek** | Official API `api.deepseek.com/user/balance` | Shows balance, bonus & top-up details (optional `Budget` for progress bar) |
+  | **Codex** | Live endpoint `chatgpt.com/backend-api/wham/usage` (falls back to `~/.codex/sessions` logs on failure) | `5h` & `Weekly` remaining % and reset countdown |
+  | **Antigravity** | Official CLI `agy usage --json` | `Gemini 5h / Weekly` and `Claude 5h / Weekly` |
+  | **Meta Muse** | CLI `muse usage --json`, or a local `muse-usage.json` updated by a scheduled task | `Weekly` (with reset countdown) & `Permanent` (remaining / total tokens) |
+  | **DeepSeek** | Official API `api.deepseek.com/user/balance` | Balance (`¥` / `$`), bonus & top-up details (optional `Budget` bar) |
   | **Claude** | OAuth endpoint `api.anthropic.com/api/oauth/usage` | For Claude Pro / Max / Claude Code subscriptions only |
-- **Live right-click menu configuration**:
-  - Toggle visibility of each provider (keeps at least 1 visible)
-  - **Order**: Move up / Move down / Move to top / Move to bottom (persisted in `[General] Order=`)
-  - **Light theme** / Dark theme switch
-  - **Background image**: WIC-backed PNG / JPG / BMP / WebP with centered cover-crop scaling
-  - **Background opacity**: `100%` / `85%` / `70%` / `50%` / `30%` / `15%` / `0%` (background only; foreground stays opaque)
+
+- **Live right-click menu** (persisted automatically to `UsageWidget.ini`):
+  - **Refresh interval**: `1 / 3 / 5 / 10 / 15 / 30 / 60` min presets (double-click to refresh immediately)
+  - **Provider toggles**: Show / hide any service (keeps at least 1 visible)
+  - **Custom order**: Move up / down / to top / to bottom (`[General] Order=`)
+  - **Appearance**: Dark / Light theme, custom background image (PNG / JPG / BMP / WebP, cover-cropped), background opacity (`100%`–`0%`)
   - **Language / 语言**: Chinese (default) / English instant UI switch without re-fetching
   - Always on top, Run at startup, Open config file, Open program folder
 - Drag anywhere to move; remembers window position and handles per-monitor DPI scaling.
 
 ---
 
+## Meta Muse Data Source & Scheduled JSON
+
+`UsageWidget` has a single Muse ingestion path: it runs the command configured under `[Muse] Command=` in `UsageWidget.ini` and parses the JSON output (preferring the dedicated `ExtractMuse` parser for **`Weekly`** and **`Permanent`**, with a generic heuristic fallback if those fields are absent).
+
+You can feed that JSON in **two ways**:
+
+### Option 1: Run `muse` CLI directly (requires CLI login)
+
+```ini
+[Muse]
+Enabled=1
+Command=muse usage --json
+```
+
+### Option 2: Auto-update a local JSON file via a Muse scheduled task
+
+If local `muse login` fails due to browser OAuth or proxy issues, you can ask a Meta Muse scheduled task (with local file access) to periodically write your quota into `muse-usage.json` and point the widget at that file:
+
+```ini
+[Muse]
+Enabled=1
+Command=cmd /c type "C:\your\path\UsageWidget\muse-usage.json"
+```
+
+Expected JSON format:
+
+```json
+{
+  "plan": "free",
+  "usedPercent": 24,
+  "remainingPercent": 76,
+  "weeklyReset": "2026-12-30 01:41 HKT",
+  "weekly": {
+    "usedPercent": 24,
+    "remainingPercent": 76,
+    "reset": "2026-12-30 01:41 HKT"
+  },
+  "permanent": {
+    "usedPercent": 0,
+    "remainingPercent": 100,
+    "remainingTokens": 4000000000
+  }
+}
+```
+
+> **Prompt example** (paste into Meta Muse to create a scheduled task; replace the path with your actual folder):
+>
+> ```text
+> Create a scheduled task that runs every 30 minutes: check my current Meta Muse weekly and permanent quota (plan type, used/remaining percentage, weekly reset timestamp, and permanent remaining tokens), and overwrite the local file "C:\your\path\UsageWidget\muse-usage.json" with a single-line valid JSON object in this exact schema (no Markdown fences or extra commentary):
+> {"plan":"free","usedPercent":24,"remainingPercent":76,"weeklyReset":"2026-12-30 01:41 HKT","weekly":{"usedPercent":24,"remainingPercent":76,"reset":"2026-12-30 01:41 HKT"},"permanent":{"usedPercent":0,"remainingPercent":100,"remainingTokens":4000000000}}
+> If totalTokens is provided natively, include it as well. Include an explicit timezone abbreviation (e.g. HKT / UTC) in the reset timestamp.
+> ```
+
+<sub>* Note: If `totalTokens` / `limitTokens` is omitted and `remainingPercent > 0`, the widget estimates the total as `remainingTokens / (remainingPercent / 100)` (e.g., `4B / 4B`; integer percentages below 100% may introduce up to ~1% rounding error). `muse-usage.json` is listed in `.gitignore` so personal quota data is never committed.</sub>
+
+---
+
 ## Getting Started
 
-1. Download `UsageWidget.exe` from [Releases](https://github.com/KaN9M1/UsageWidget/releases), place it in any folder, and run it (`UsageWidget.ini` is created automatically on first launch).
+1. Download `UsageWidget.exe` from [Releases](https://github.com/KaN9M1/UsageWidget/releases/latest), place it in any folder, and run it (`UsageWidget.ini` is created automatically on first launch).
 2. Configure the providers you want to monitor (double-click the widget to refresh after changes):
    - **Codex**: Automatically reads `%USERPROFILE%\.codex\auth.json` when Codex is signed in locally.
    - **Antigravity**: Install and sign in to Antigravity CLI (`agy` v1.5.22+).
-   - **Meta Muse**: Install and sign in to `muse` CLI, or customize `[Muse] Command=` in `UsageWidget.ini`.
-   - **DeepSeek**: Set `ApiKey=` under `[DeepSeek]` in `UsageWidget.ini`, or set the `DEEPSEEK_API_KEY` environment variable (recommended to avoid plaintext keys on disk).
+   - **Meta Muse**: See [Option 1 / Option 2](#meta-muse-data-source--scheduled-json) above.
+   - **DeepSeek**: Set `ApiKey=` under `[DeepSeek]` in `UsageWidget.ini`, or set the `DEEPSEEK_API_KEY` environment variable (recommended). Optional `LowBalance=10` and `Budget=0` (`>0` enables a ratio bar).
    - **Claude**: Run `claude login` to generate `%USERPROFILE%\.claude\.credentials.json`, or set `[Claude] AccessToken=` / `CLAUDE_CODE_OAUTH_TOKEN`.
 
-> **Privacy**: Credentials are only read locally and sent directly to each provider's official domain. Nothing is sent to third-party servers. `UsageWidget.ini` and `raw_*.txt` are excluded by `.gitignore`.
+> **Privacy**: Credentials are only read locally and sent directly to each provider's official domain. `UsageWidget.ini`, `raw_*.txt`, and `muse-usage.json` are excluded by `.gitignore`.
 
 ---
 
@@ -60,7 +160,7 @@ build.bat
 
 ## Limitations & Notes
 
-- Codex `wham/usage` and Claude `api/oauth/usage` are undocumented internal endpoints and may change or break without notice (Codex automatically falls back to local session logs and indicates the source).
+- Codex `wham/usage` and Claude `api/oauth/usage` are undocumented internal endpoints and may change without notice (Codex automatically falls back to local session logs and indicates the source).
 - Claude integration only supports Pro / Max / Claude Code subscriptions, not standard pay-as-you-go Anthropic API keys (no public balance API is provided).
 - The widget does not refresh expired OAuth `refresh_token`s; open the corresponding client or sign in again, then double-click to refresh.
 
