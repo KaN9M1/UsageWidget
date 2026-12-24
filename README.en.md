@@ -75,6 +75,20 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
 
 ---
 
+## Getting Started
+
+1. Download `UsageWidget.exe` from [Releases](https://github.com/KaN9M1/UsageWidget/releases/latest), place it in any folder, and run it (`UsageWidget.ini` is created automatically on first launch).
+2. Configure the providers you want to monitor (double-click the widget to refresh after changes):
+   - **Codex**: Automatically reads `%USERPROFILE%\.codex\auth.json` when Codex is signed in locally.
+   - **Antigravity**: Install and sign in to Antigravity CLI (`agy` v1.5.22+).
+   - **Meta Muse**: See [Meta Muse Data Source & Scheduled JSON](#meta-muse-data-source--scheduled-json) below.
+   - **DeepSeek**: Set `ApiKey=` under `[DeepSeek]` in `UsageWidget.ini`, or set the `DEEPSEEK_API_KEY` environment variable (recommended). Optional `LowBalance=10` and `Budget=0` (`>0` enables a ratio bar).
+   - **Claude**: Run `claude login` to generate `%USERPROFILE%\.claude\.credentials.json`, or set `[Claude] AccessToken=` / `CLAUDE_CODE_OAUTH_TOKEN`.
+
+> **Privacy**: Credentials are only read locally and sent directly to each provider's official domain. `UsageWidget.ini`, `raw_*.txt`, and `muse-usage.json` are excluded by `.gitignore`.
+
+---
+
 ## Meta Muse Data Source & Scheduled JSON
 
 `UsageWidget` has a single Muse ingestion path: it runs the command configured under `[Muse] Command=` in `UsageWidget.ini` and parses the JSON output (preferring the dedicated `ExtractMuse` parser for **`Weekly`** and **`Permanent`**, with a generic heuristic fallback if those fields are absent).
@@ -129,20 +143,6 @@ Expected JSON format:
 > ```
 
 <sub>* Note: If `totalTokens` / `limitTokens` is omitted and `remainingPercent > 0`, the widget estimates the total as `remainingTokens / (remainingPercent / 100)` (e.g., `4B / 4B`; integer percentages below 100% may introduce up to ~1% rounding error). `muse-usage.json` is listed in `.gitignore` so personal quota data is never committed.</sub>
-
----
-
-## Getting Started
-
-1. Download `UsageWidget.exe` from [Releases](https://github.com/KaN9M1/UsageWidget/releases/latest), place it in any folder, and run it (`UsageWidget.ini` is created automatically on first launch).
-2. Configure the providers you want to monitor (double-click the widget to refresh after changes):
-   - **Codex**: Automatically reads `%USERPROFILE%\.codex\auth.json` when Codex is signed in locally.
-   - **Antigravity**: Install and sign in to Antigravity CLI (`agy` v1.5.22+).
-   - **Meta Muse**: See [Option 1 / Option 2](#meta-muse-data-source--scheduled-json) above.
-   - **DeepSeek**: Set `ApiKey=` under `[DeepSeek]` in `UsageWidget.ini`, or set the `DEEPSEEK_API_KEY` environment variable (recommended). Optional `LowBalance=10` and `Budget=0` (`>0` enables a ratio bar).
-   - **Claude**: Run `claude login` to generate `%USERPROFILE%\.claude\.credentials.json`, or set `[Claude] AccessToken=` / `CLAUDE_CODE_OAUTH_TOKEN`.
-
-> **Privacy**: Credentials are only read locally and sent directly to each provider's official domain. `UsageWidget.ini`, `raw_*.txt`, and `muse-usage.json` are excluded by `.gitignore`.
 
 ---
 

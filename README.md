@@ -75,6 +75,20 @@
 
 ---
 
+## 使用方法
+
+1. 从 [Releases](https://github.com/KaN9M1/UsageWidget/releases/latest) 下载 `UsageWidget.exe`，放入任意文件夹双击运行即可（首次启动会自动生成 `UsageWidget.ini`）。
+2. 按需配置各数据源（修改保存后双击小部件即可刷新）：
+   - **Codex**：本机已登录 Codex 时自动读取 `%USERPROFILE%\.codex\auth.json`。
+   - **Antigravity**：安装并登录 Antigravity CLI（`agy` v1.5.22+）。
+   - **Meta Muse**：见下方 [Meta Muse 数据来源与定时任务方案](#meta-muse-数据来源与定时任务方案)。
+   - **DeepSeek**：在 `[DeepSeek]` 中填入 `ApiKey=`，或设置环境变量 `DEEPSEEK_API_KEY`（推荐，避免明文写入配置文件）。可选设置 `LowBalance=10` 与 `Budget=0`（`>0` 时同时显示比例条）。
+   - **Claude**：运行 `claude login` 生成 `%USERPROFILE%\.claude\.credentials.json`，或在 `[Claude]` 填入 `AccessToken=` / 设置环境变量 `CLAUDE_CODE_OAUTH_TOKEN`。
+
+> **隐私说明**：所有凭据仅在本地读取并直接发送至对应服务官方域名，不会上传到任何第三方服务器。`UsageWidget.ini`、`raw_*.txt` 与 `muse-usage.json` 均已加入 `.gitignore`。
+
+---
+
 ## Meta Muse 数据来源与定时任务方案
 
 `UsageWidget` 本身只提供一种 Muse 读取入口：执行 `UsageWidget.ini` 中 `[Muse] Command=` 指定的命令并解析其输出的 JSON（优先走专用 `ExtractMuse` 提取 **`每周`** 与 **`永久`**，若格式变动不含 `weekly` / `permanent` 字段则回退通用启发式解析）。
@@ -129,20 +143,6 @@ Command=cmd /c type "C:\你的目录\UsageWidget\muse-usage.json"
 > ```
 
 <sub>* 数值说明：若 JSON 未提供 `totalTokens` / `limitTokens` 字段且 `remainingPercent > 0`，小部件会按 `remainingTokens / (remainingPercent / 100)` 反推显示总值（如 `4B / 4B`）；当剩余百分比为整数且非 100% 时可能存在 ≤1% 的舍入误差。此外，`muse-usage.json` 已被 `.gitignore` 忽略，不会被误提交。</sub>
-
----
-
-## 使用方法
-
-1. 从 [Releases](https://github.com/KaN9M1/UsageWidget/releases/latest) 下载 `UsageWidget.exe`，放入任意文件夹双击运行即可（首次启动会自动生成 `UsageWidget.ini`）。
-2. 按需配置各数据源（修改保存后双击小部件即可刷新）：
-   - **Codex**：本机已登录 Codex 时自动读取 `%USERPROFILE%\.codex\auth.json`。
-   - **Antigravity**：安装并登录 Antigravity CLI（`agy` v1.5.22+）。
-   - **Meta Muse**：见上方 [两种方式](#meta-muse-数据来源与定时任务方案)。
-   - **DeepSeek**：在 `[DeepSeek]` 中填入 `ApiKey=`，或设置环境变量 `DEEPSEEK_API_KEY`（推荐，避免明文写入配置文件）。可选设置 `LowBalance=10` 与 `Budget=0`（`>0` 时同时显示比例条）。
-   - **Claude**：运行 `claude login` 生成 `%USERPROFILE%\.claude\.credentials.json`，或在 `[Claude]` 填入 `AccessToken=` / 设置环境变量 `CLAUDE_CODE_OAUTH_TOKEN`。
-
-> **隐私说明**：所有凭据仅在本地读取并直接发送至对应服务官方域名，不会上传到任何第三方服务器。`UsageWidget.ini`、`raw_*.txt` 与 `muse-usage.json` 均已加入 `.gitignore`。
 
 ---
 
