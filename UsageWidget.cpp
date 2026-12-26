@@ -1437,7 +1437,7 @@ static int LayoutCompact(HDC dc, bool draw, int W) {
     if (draw) {
         int cx = (g_toggleRc.left + g_toggleRc.right) / 2;
         int cy = (g_toggleRc.top + g_toggleRc.bottom) / 2;
-        DrawChevron(dc, cx, cy, S(4), true, g_btnHover ? th.text : th.dim);
+        DrawChevron(dc, cx, cy, S(4), false, g_btnHover ? th.text : th.dim);
     }
     return y + padY;
 }
@@ -1527,7 +1527,7 @@ static int Layout(HDC dc, bool draw, int W) {
     if (draw) {
         int cx = (g_toggleRc.left + g_toggleRc.right) / 2;
         int cy = (g_toggleRc.top + g_toggleRc.bottom) / 2;
-        DrawChevron(dc, cx, cy, S(4), false, g_btnHover ? th.text : th.dim);
+        DrawChevron(dc, cx, cy, S(4), true, g_btnHover ? th.text : th.dim);
     }
     return y + pad;
 }

@@ -26,7 +26,7 @@
   <tr>
     <td align="center" width="50%">
       <img src="assets/preview-compact-dark.png" width="240" alt="Compact View Dark" /><br />
-      <sub><b>精简浏览（深色）</b>（面积缩减 70%+，点击 ▾ 展开）</sub>
+      <sub><b>精简浏览（深色）</b>（面积缩减 70%+，点击 ▴ 展开）</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/preview-compact-en.png" width="240" alt="Compact View Light English" /><br />
@@ -36,7 +36,7 @@
   <tr>
     <td align="center" width="50%">
       <img src="assets/preview-dark.png" width="290" alt="Dark Theme" /><br />
-      <sub><b>深色主题展开</b>（点击右上角 ▴ 收起）</sub>
+      <sub><b>深色主题展开</b>（点击右上角 ▾ 收起）</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/preview-light.png" width="290" alt="Light Theme" /><br />
@@ -75,7 +75,7 @@
   | **Claude** | OAuth 接口 `api.anthropic.com/api/oauth/usage` | 仅适用于 Claude Pro / Max / Claude Code 订阅账户 |
 
 - **右键菜单即改即生效**（全部自动持久化到 `UsageWidget.ini`）：
-  - **精简浏览 / 展开**：点击窗口右上角 `▴` / `▾` 按钮或右键勾选一键切换，自动锚定屏幕边缘防止跑出屏幕
+  - **精简浏览 / 展开**：点击窗口右上角 `▾` / `▴` 按钮或右键勾选一键切换，自动锚定屏幕边缘防止跑出屏幕
   - **刷新间隔**：快捷切换 `1 / 3 / 5 / 10 / 15 / 30 / 60` 分钟（双击窗口随时手动刷新）
   - **显示开关**：勾选显示 / 隐藏任意服务（至少保留 1 项可见）
   - **自定义排序**：上移 / 下移 / 置顶 / 置底（`[General] Order=`）

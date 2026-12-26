@@ -26,7 +26,7 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
   <tr>
     <td align="center" width="50%">
       <img src="assets/preview-compact-dark.png" width="240" alt="Compact View Dark" /><br />
-      <sub><b>Compact View (Dark)</b> (70%+ smaller, click ▾ to expand)</sub>
+      <sub><b>Compact View (Dark)</b> (70%+ smaller, click ▴ to expand)</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/preview-compact-en.png" width="240" alt="Compact View Light English" /><br />
@@ -36,7 +36,7 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
   <tr>
     <td align="center" width="50%">
       <img src="assets/preview-dark.png" width="290" alt="Dark Theme" /><br />
-      <sub><b>Dark Theme Expanded</b> (click ▴ to collapse)</sub>
+      <sub><b>Dark Theme Expanded</b> (click ▾ to collapse)</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/preview-light.png" width="290" alt="Light Theme" /><br />
@@ -75,7 +75,7 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
   | **Claude** | OAuth endpoint `api.anthropic.com/api/oauth/usage` | For Claude Pro / Max / Claude Code subscriptions only |
 
 - **Live right-click menu** (persisted automatically to `UsageWidget.ini`):
-  - **Compact / Expanded view**: Click the top-right `▴` / `▾` chevron or toggle from the menu; anchors to the nearest screen edges so it never clips off-screen
+  - **Compact / Expanded view**: Click the top-right `▾` / `▴` chevron or toggle from the menu; anchors to the nearest screen edges so it never clips off-screen
   - **Refresh interval**: `1 / 3 / 5 / 10 / 15 / 30 / 60` min presets (double-click to refresh immediately)
   - **Provider toggles**: Show / hide any service (keeps at least 1 visible)
   - **Custom order**: Move up / down / to top / to bottom (`[General] Order=`)
