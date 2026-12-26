@@ -10,7 +10,7 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
 ![Language](https://img.shields.io/badge/C%2B%2B-Win32%20%7C%20WinHTTP%20%7C%20WIC-555555?style=flat-square)
-![Size](https://img.shields.io/badge/Binary-~345%20KB-2ea44f?style=flat-square)
+![Size](https://img.shields.io/badge/Binary-~356%20KB-2ea44f?style=flat-square)
 ![Memory](https://img.shields.io/badge/RAM-~2.4%20MB-2ea44f?style=flat-square)
 ![License](https://img.shields.io/badge/License-MITNC--1.0-orange?style=flat-square)
 
@@ -25,8 +25,18 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
 <table>
   <tr>
     <td align="center" width="50%">
+      <img src="assets/preview-compact-dark.png" width="240" alt="Compact View Dark" /><br />
+      <sub><b>Compact View (Dark)</b> (70%+ smaller, click ▾ to expand)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/preview-compact-en.png" width="240" alt="Compact View Light English" /><br />
+      <sub><b>Compact View (Light + English)</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="assets/preview-dark.png" width="290" alt="Dark Theme" /><br />
-      <sub><b>Dark Theme</b> (Codex / Antigravity / Meta Muse)</sub>
+      <sub><b>Dark Theme Expanded</b> (click ▴ to collapse)</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/preview-light.png" width="290" alt="Light Theme" /><br />
@@ -51,7 +61,7 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
 
 ## Features
 
-- **Single file, zero runtime dependencies**: Native C++ / Win32 + WinHTTP + WIC, compiled with static CRT (~**345 KB**).
+- **Single file, zero runtime dependencies**: Native C++ / Win32 + WinHTTP + WIC, compiled with static CRT (~**356 KB**).
 - **Minimal resource footprint**: Enables Windows EcoQoS efficiency mode and disables in-process IME injection (preventing IME DLL bloat). Idle private working set is ~**2.4 MB** with near **0%** idle CPU.
 - **Background-only opacity + anti-aliased rounded corners**: Uses `UpdateLayeredWindow` with dual-background alpha recovery compositing so text, numbers, and progress bars remain 100% opaque while only the background becomes transparent.
 - **5 supported providers**:
@@ -65,6 +75,7 @@ An ultra-lightweight native Win32 desktop widget for Windows to monitor AI codin
   | **Claude** | OAuth endpoint `api.anthropic.com/api/oauth/usage` | For Claude Pro / Max / Claude Code subscriptions only |
 
 - **Live right-click menu** (persisted automatically to `UsageWidget.ini`):
+  - **Compact / Expanded view**: Click the top-right `▴` / `▾` chevron or toggle from the menu; anchors to the nearest screen edges so it never clips off-screen
   - **Refresh interval**: `1 / 3 / 5 / 10 / 15 / 30 / 60` min presets (double-click to refresh immediately)
   - **Provider toggles**: Show / hide any service (keeps at least 1 visible)
   - **Custom order**: Move up / down / to top / to bottom (`[General] Order=`)

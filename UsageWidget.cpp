@@ -961,7 +961,9 @@ static HFONT g_fTitle, g_fText, g_fSmall, g_fPct;
 static std::wstring g_dir, g_ini;
 static std::vector<Source> g_src;
 static int g_cliMin = 5, g_bgAlpha = 235, g_width = 280;
-static bool g_top = true, g_light = false;
+static bool g_top = true, g_light = false, g_compact = false, g_btnHover = false;
+static RECT g_toggleRc = {};
+static int g_curW = 280, g_curH = 120;
 static std::wstring g_bgPath;
 static std::vector<BYTE> g_bgScaled; // 缓存缩放后的 32bpp BGRA 背景图
 static int g_bgCacheW = 0, g_bgCacheH = 0;
@@ -969,7 +971,7 @@ static std::wstring g_bgCachePath;
 
 #define WM_APP_RESULT (WM_APP + 1)
 enum {
-    ID_REFRESH = 1, ID_TOP, ID_LIGHT, ID_BG_PICK, ID_BG_CLEAR,
+    ID_REFRESH = 1, ID_COMPACT, ID_TOP, ID_LIGHT, ID_BG_PICK, ID_BG_CLEAR,
     ID_LANG_ZH, ID_LANG_EN, ID_AUTORUN, ID_CONFIG, ID_FOLDER, ID_EXIT,
     ID_SRC_BASE = 100,
     ID_MOVE_UP_BASE = 200,
@@ -1045,9 +1047,9 @@ static void EnsureIni() {
     const wchar_t* text =
         L"\xFEFF; UsageWidget 配置文件（修改后右键 → 立即刷新 或重启生效）\r\n"
         L"[General]\r\n"
-        L"; 置顶 1/0；浅色主题(白底黑字) 1/0；Language=zh/en；BgOpacity 为背景不透明度(0-255)；BackgroundImage 为自选背景图路径\r\n"
+        L"; 置顶 1/0；浅色主题(白底黑字) 1/0；Compact=1 为精简浏览；Language=zh/en；BgOpacity 为背景不透明度(0-255)；BackgroundImage 为自选背景图路径\r\n"
         L"; Order 为各模型显示顺序（也可直接在右键菜单 → 排序 中调整）\r\n"
-        L"TopMost=1\r\nLightTheme=0\r\nLanguage=zh\r\nBgOpacity=235\r\nBackgroundImage=\r\nWidth=280\r\nCliRefreshMinutes=5\r\nOrder=Codex,Antigravity,Muse,DeepSeek,Claude\r\nX=-1\r\nY=-1\r\n\r\n"
+        L"TopMost=1\r\nCompact=0\r\nLightTheme=0\r\nLanguage=zh\r\nBgOpacity=235\r\nBackgroundImage=\r\nWidth=280\r\nCliRefreshMinutes=5\r\nOrder=Codex,Antigravity,Muse,DeepSeek,Claude\r\nX=-1\r\nY=-1\r\n\r\n"
         L"[Codex]\r\nEnabled=1\r\n; 留空 = %USERPROFILE%\\.codex\\sessions\r\nSessionsDir=\r\n\r\n"
         L"[Antigravity]\r\nEnabled=1\r\n; 官方文档：agy usage --json（Antigravity CLI v1.5.22+）\r\nCommand=agy usage --json\r\n\r\n"
         L"[Muse]\r\nEnabled=0\r\n; Meta Muse Code CLI；若命令不同请在此修改\r\nCommand=muse usage --json\r\n\r\n"
@@ -1061,6 +1063,7 @@ static void EnsureIni() {
 static void LoadConfig() {
     EnsureIni();
     g_top = IniInt(L"General", L"TopMost", 1) != 0;
+    g_compact = IniInt(L"General", L"Compact", 0) != 0;
     g_light = IniInt(L"General", L"LightTheme", 0) != 0;
     std::wstring lang = IniStr(L"General", L"Language", L"zh");
     g_en = (_wcsicmp(lang.c_str(), L"en") == 0);
@@ -1300,14 +1303,156 @@ static void FillRound(HDC dc, int l, int t, int r, int b, int rad, COLORREF c) {
     SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(br);
 }
 
+static void DrawChevron(HDC dc, int cx, int cy, int half, bool pointDown, COLORREF c) {
+    POINT pts[3];
+    if (pointDown) {
+        pts[0] = { cx - half, cy - half / 2 };
+        pts[1] = { cx + half, cy - half / 2 };
+        pts[2] = { cx, cy + (half + 1) / 2 + 1 };
+    } else {
+        pts[0] = { cx - half, cy + (half + 1) / 2 };
+        pts[1] = { cx + half, cy + (half + 1) / 2 };
+        pts[2] = { cx, cy - half / 2 - 1 };
+    }
+    HBRUSH br = CreateSolidBrush(c);
+    HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, GetStockObject(NULL_PEN));
+    Polygon(dc, pts, 3);
+    SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(br);
+}
+
+static std::wstring ShortWinTag(const Item& it) {
+    const std::wstring& l = it.label;
+    if (l.find(L"5小时") != std::wstring::npos) return L"5h";
+    if (l.find(L"每周") != std::wstring::npos) return Tr(L"周", L"W");
+    if (l.find(L"永久") != std::wstring::npos) return Tr(L"永", L"P");
+    if (l.find(L"每日") != std::wstring::npos) return Tr(L"日", L"D");
+    if (l.find(L"额外") != std::wstring::npos) return Tr(L"额", L"E");
+    if (l.find(L"余额") != std::wstring::npos) return L"";
+    return Pick(it.label, it.labelEn);
+}
+
+static int WidgetWidthPx() {
+    return g_compact ? S(std::min(g_width, 226)) : S(g_width);
+}
+
+static int LayoutCompact(HDC dc, bool draw, int W) {
+    const int padX = S(10), padY = S(7), rowH = S(18), barH = S(2), rowGap = S(5), btnGap = S(16);
+    int y = padY;
+    time_t now = time(nullptr);
+    if (draw) SetBkMode(dc, TRANSPARENT);
+    const Theme& th = T();
+    const int dataRight = W - padX - btnGap;
+    const int lblW = S(56);
+    const int dataLeft = padX + S(7) + lblW;
+
+    g_toggleRc = { W - S(22), padY, W - S(2), padY + rowH };
+
+    struct CompactRow {
+        COLORREF accent;
+        std::wstring name;
+        std::vector<const Item*> items;
+        std::wstring msg;
+    };
+    std::vector<CompactRow> rows;
+
+    for (const auto& s : g_src) {
+        if (!s.enabled) continue;
+        if (!s.hasRes || !s.res.ok) {
+            CompactRow cr; cr.accent = s.accent;
+            cr.name = (s.key == L"Muse") ? L"Muse" : (s.key == L"Antigravity" ? L"AGY" : s.title);
+            cr.msg = (s.busy && !s.hasRes) ? Tr(L"加载中…", L"Loading…")
+                   : (s.hasRes ? Pick(s.res.status, s.res.statusEn) : Tr(L"等待…", L"Wait…"));
+            rows.push_back(std::move(cr));
+            continue;
+        }
+        if (s.key == L"Antigravity" && s.res.items.size() > 2) {
+            std::vector<const Item*> gem, cla, oth;
+            for (const auto& it : s.res.items) {
+                if (it.label.find(L"Gemini") == 0) gem.push_back(&it);
+                else if (it.label.find(L"Claude") == 0) cla.push_back(&it);
+                else oth.push_back(&it);
+            }
+            if (!gem.empty()) rows.push_back({ s.accent, L"Gemini", gem, L"" });
+            if (!cla.empty()) rows.push_back({ s.accent, L"Claude", cla, L"" });
+            if (!oth.empty()) rows.push_back({ s.accent, L"AGY", oth, L"" });
+        } else {
+            CompactRow cr; cr.accent = s.accent;
+            cr.name = (s.key == L"Muse") ? L"Muse" : s.title;
+            for (const auto& it : s.res.items) cr.items.push_back(&it);
+            rows.push_back(std::move(cr));
+        }
+    }
+
+    for (size_t ri = 0; ri < rows.size(); ++ri) {
+        const auto& cr = rows[ri];
+        if (ri > 0) y += rowGap;
+        if (draw) {
+            FillRound(dc, padX, y + S(4), padX + S(3), y + rowH - S(4), S(2), cr.accent);
+            Txt(dc, g_fTitle, th.text, cr.name, padX + S(7), y, dataLeft, y + rowH, DT_LEFT);
+            if (!cr.items.empty()) {
+                int n = (int)cr.items.size();
+                if (n == 1) {
+                    const Item& it = *cr.items[0];
+                    double rem = (it.reset && it.reset <= now) ? 100.0 : it.remain;
+                    std::wstring valStr = it.valueText;
+                    if (valStr.empty()) { wchar_t p[16]; swprintf_s(p, L"%.0f%%", rem); valStr = p; }
+                    COLORREF vc = LevelColor(rem);
+                    Txt(dc, g_fPct, vc, valStr, dataLeft, y, dataRight, y + rowH, DT_RIGHT);
+                    if (it.showBar) {
+                        int by = y + rowH;
+                        FillRound(dc, dataLeft, by, dataRight, by + barH, barH, th.track);
+                        int fw = (int)std::lround((dataRight - dataLeft) * rem / 100.0);
+                        if (rem > 0) fw = std::max(fw, barH);
+                        if (fw > 0) FillRound(dc, dataLeft, by, dataLeft + fw, by + barH, barH, vc);
+                    }
+                } else {
+                    int cols = std::min(n, 2);
+                    int gap = S(8);
+                    int colW = (dataRight - dataLeft - gap * (cols - 1)) / cols;
+                    for (int c = 0; c < cols; ++c) {
+                        const Item& it = *cr.items[c];
+                        int cl = dataLeft + c * (colW + gap);
+                        int crX = (c == cols - 1) ? dataRight : (cl + colW);
+                        double rem = (it.reset && it.reset <= now) ? 100.0 : it.remain;
+                        std::wstring valStr = it.valueText;
+                        if (valStr.empty()) { wchar_t p[16]; swprintf_s(p, L"%.0f%%", rem); valStr = p; }
+                        std::wstring tag = ShortWinTag(it);
+                        COLORREF vc = LevelColor(rem);
+                        if (!tag.empty()) Txt(dc, g_fSmall, th.dim, tag, cl, y, crX - S(30), y + rowH, DT_LEFT);
+                        Txt(dc, g_fPct, vc, valStr, cl, y, crX, y + rowH, DT_RIGHT);
+                        int by = y + rowH;
+                        FillRound(dc, cl, by, crX, by + barH, barH, th.track);
+                        int fw = (int)std::lround((crX - cl) * rem / 100.0);
+                        if (rem > 0) fw = std::max(fw, barH);
+                        if (fw > 0) FillRound(dc, cl, by, cl + fw, by + barH, barH, vc);
+                    }
+                }
+            } else {
+                Txt(dc, g_fSmall, th.dim, cr.msg, dataLeft, y, dataRight, y + rowH, DT_RIGHT);
+            }
+        }
+        y += rowH + barH;
+    }
+
+    if (draw) {
+        int cx = (g_toggleRc.left + g_toggleRc.right) / 2;
+        int cy = (g_toggleRc.top + g_toggleRc.bottom) / 2;
+        DrawChevron(dc, cx, cy, S(4), true, g_btnHover ? th.text : th.dim);
+    }
+    return y + padY;
+}
+
 static int Layout(HDC dc, bool draw, int W) {
-    const int pad = S(12), hdrH = S(22), rowH = S(18), barH = S(6), rowGap = S(8), secGap = S(10);
+    if (g_compact) return LayoutCompact(dc, draw, W);
+    const int pad = S(12), hdrH = S(22), rowH = S(18), barH = S(6), rowGap = S(8), secGap = S(10), btnGap = S(16);
     int y = pad; bool first = true;
     time_t now = time(nullptr);
     if (draw) SetBkMode(dc, TRANSPARENT);
     const Theme& th = T();
+    g_toggleRc = { W - S(24), pad, W - S(4), pad + hdrH };
     for (auto& s : g_src) {
         if (!s.enabled) continue;
+        int rightPad = first ? btnGap : 0;
         if (!first) {
             if (draw) { RECT ln{ pad, y + secGap / 2, W - pad, y + secGap / 2 + 1 }; HBRUSH b = CreateSolidBrush(th.line); FillRect(dc, &ln, b); DeleteObject(b); }
             y += secGap;
@@ -1316,7 +1461,7 @@ static int Layout(HDC dc, bool draw, int W) {
         // 标题行
         if (draw) {
             FillRound(dc, pad, y + S(6), pad + S(3), y + hdrH - S(6), S(3), s.accent);
-            Txt(dc, g_fTitle, th.text, s.title, pad + S(9), y, W - pad - S(110), y + hdrH, DT_LEFT);
+            Txt(dc, g_fTitle, th.text, s.title, pad + S(9), y, W - pad - S(110) - rightPad, y + hdrH, DT_LEFT);
             std::wstring st;
             if (s.busy && !s.hasRes) st = Tr(L"加载中…", L"Loading…");
             else if (s.hasRes && s.res.ok) {
@@ -1325,7 +1470,7 @@ static int Layout(HDC dc, bool draw, int W) {
                 st += s.res.dataTime ? FmtAgo(s.res.dataTime) : L"";
                 if (s.busy) st = std::wstring(Tr(L"刷新中… ", L"Refreshing… ")) + st;
             }
-            Txt(dc, g_fSmall, th.dim, st, W - pad - S(140), y, W - pad, y + hdrH, DT_RIGHT);
+            Txt(dc, g_fSmall, th.dim, st, W - pad - S(140) - rightPad, y, W - pad - rightPad, y + hdrH, DT_RIGHT);
         }
         y += hdrH;
         if (s.hasRes && s.res.ok) {
@@ -1378,6 +1523,11 @@ static int Layout(HDC dc, bool draw, int W) {
             if (draw) Txt(dc, g_fSmall, th.dim, msg, pad, y, W - pad, y + rowH, DT_LEFT);
             y += rowH;
         }
+    }
+    if (draw) {
+        int cx = (g_toggleRc.left + g_toggleRc.right) / 2;
+        int cy = (g_toggleRc.top + g_toggleRc.bottom) / 2;
+        DrawChevron(dc, cx, cy, S(4), false, g_btnHover ? th.text : th.dim);
     }
     return y + pad;
 }
@@ -1466,13 +1616,36 @@ static void ComposeFrame(HDC scr, int w, int h, BYTE* outBits) {
     SelectObject(dcW, oldW); DeleteObject(bmpW); DeleteDC(dcW);
 }
 
-static void RedrawLayered() {
+static void RedrawLayered(bool anchorResize = false) {
     if (!g_hwnd) return;
     HDC scr = GetDC(nullptr);
-    int w = S(g_width);
+    int w = WidgetWidthPx();
     HDC tmp = CreateCompatibleDC(scr);
     int h = Layout(tmp, false, w);
     DeleteDC(tmp);
+
+    POINT ptDst;
+    POINT* pPtDst = nullptr;
+    if (anchorResize) {
+        RECT rc; GetWindowRect(g_hwnd, &rc);
+        ptDst.x = rc.left; ptDst.y = rc.top;
+        HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{ sizeof(mi) };
+        if (GetMonitorInfoW(mon, &mi)) {
+            int cx = (rc.left + rc.right) / 2, cy = (rc.top + rc.bottom) / 2;
+            int mx = (mi.rcWork.left + mi.rcWork.right) / 2, my = (mi.rcWork.top + mi.rcWork.bottom) / 2;
+            if (cx > mx) ptDst.x = rc.right - w;
+            if (cy > my) ptDst.y = rc.bottom - h;
+            if (ptDst.x + w > mi.rcWork.right) ptDst.x = mi.rcWork.right - w;
+            if (ptDst.x < mi.rcWork.left) ptDst.x = mi.rcWork.left;
+            if (ptDst.y + h > mi.rcWork.bottom) ptDst.y = mi.rcWork.bottom - h;
+            if (ptDst.y < mi.rcWork.top) ptDst.y = mi.rcWork.top;
+        }
+        pPtDst = &ptDst;
+        IniSetInt(L"General", L"X", ptDst.x);
+        IniSetInt(L"General", L"Y", ptDst.y);
+    }
+    g_curW = w; g_curH = h;
 
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
@@ -1490,10 +1663,17 @@ static void RedrawLayered() {
     POINT ptSrc{ 0, 0 };
     SIZE sz{ w, h };
     BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    UpdateLayeredWindow(g_hwnd, scr, nullptr, &sz, dcOut, &ptSrc, 0, &bf, ULW_ALPHA);
+    UpdateLayeredWindow(g_hwnd, scr, pPtDst, &sz, dcOut, &ptSrc, 0, &bf, ULW_ALPHA);
 
     SelectObject(dcOut, oldOut); DeleteObject(bmpOut); DeleteDC(dcOut);
     ReleaseDC(nullptr, scr);
+}
+
+static void ToggleCompact() {
+    g_compact = !g_compact;
+    IniSetInt(L"General", L"Compact", g_compact ? 1 : 0);
+    g_bgCachePath.clear();
+    RedrawLayered(true);
 }
 
 static void Relayout() {
@@ -1523,6 +1703,7 @@ static bool PickBgImage(HWND hw) {
 // ============================================================ 窗口
 static void ShowMenu(HWND hw, int x, int y) {
     HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | (g_compact ? MF_CHECKED : 0), ID_COMPACT, Tr(L"精简浏览", L"Compact view"));
     AppendMenuW(m, MF_STRING, ID_REFRESH, Tr(L"立即刷新\tDouble-click", L"Refresh now\tDouble-click"));
     HMENU mInt = CreatePopupMenu();
     bool matchedMin = false;
@@ -1614,7 +1795,38 @@ static void RefreshAll(bool force) {
 
 static LRESULT CALLBACK WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_NCHITTEST: return HTCAPTION;   // 整窗可拖动
+    case WM_NCHITTEST: {
+        POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(hw, &pt);
+        if (PtInRect(&g_toggleRc, pt)) return HTCLIENT;
+        return HTCAPTION;   // 其他区域整窗可拖动
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursor(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    case WM_MOUSEMOVE: {
+        if (!g_btnHover) {
+            g_btnHover = true;
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hw, 0 };
+            TrackMouseEvent(&tme);
+            RedrawLayered();
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (g_btnHover) { g_btnHover = false; RedrawLayered(); }
+        return 0;
+    case WM_LBUTTONUP: {
+        POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (PtInRect(&g_toggleRc, pt)) ToggleCompact();
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ClientToScreen(hw, &pt);
+        ShowMenu(hw, pt.x, pt.y);
+        return 0;
+    }
     case WM_NCLBUTTONDBLCLK: LoadConfig(); RefreshAll(true); return 0;
     case WM_NCRBUTTONUP: ShowMenu(hw, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_EXITSIZEMOVE: {
@@ -1680,6 +1892,7 @@ static LRESULT CALLBACK WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         }
         switch (id) {
         case ID_REFRESH: LoadConfig(); g_bgCachePath.clear(); RefreshAll(true); break;
+        case ID_COMPACT: ToggleCompact(); break;
         case ID_LIGHT:
             g_light = !g_light;
             IniSetInt(L"General", L"LightTheme", g_light ? 1 : 0);
@@ -1768,7 +1981,7 @@ static int RenderSnapshot(const wchar_t* path) {
     g_dpi = 144; MakeFonts();
     HDC scr = GetDC(nullptr);
     HDC tmp = CreateCompatibleDC(scr);
-    int w = S(g_width), h = Layout(tmp, false, w);
+    int w = WidgetWidthPx(), h = Layout(tmp, false, w);
     DeleteDC(tmp);
     BITMAPINFO bi = {}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
     bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -1817,6 +2030,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmdLine, int) {
             if (!wcscmp(argv[i], L"--light")) g_light = true;
             else if (!wcscmp(argv[i], L"--dark")) g_light = false;
             else if (!wcscmp(argv[i], L"--en")) g_en = true;
+            else if (!wcscmp(argv[i], L"--compact")) g_compact = true;
             else if (!wcscmp(argv[i], L"--bgalpha") && i + 1 < argc) g_bgAlpha = std::min(255, std::max(0, _wtoi(argv[++i])));
             else if (!wcscmp(argv[i], L"--bg") && i + 1 < argc) g_bgPath = argv[++i];
         }
