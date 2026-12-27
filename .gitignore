@@ -3,6 +3,16 @@ UsageWidget.ini
 raw_*.txt
 muse-usage.json
 
+# Relay secrets, runtime data & Python cache (never commit)
+.env
+*.env
+relay/.env
+relay/cloudflared.env
+relay/data/
+relay/logs/
+__pycache__/
+*.py[cod]
+
 # Build artifacts
 *.exe
 *.obj

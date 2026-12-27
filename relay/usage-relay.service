@@ -1,0 +1,19 @@
+[Unit]
+Description=UsageWidget AI Quota Relay Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=RELAY_ENV_FILE=/etc/usage-relay/relay.env
+ExecStart=/usr/bin/python3 /opt/usage-relay/server.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/usage-relay /var/log/usage-relay
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

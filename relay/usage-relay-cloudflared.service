@@ -1,0 +1,15 @@
+[Unit]
+Description=Cloudflare Tunnel for UsageWidget Relay
+After=network-online.target usage-relay.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/usage-relay/run-cloudflared.sh
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
