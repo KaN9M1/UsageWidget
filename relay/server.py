@@ -31,6 +31,26 @@ from urllib.parse import urlparse
 
 SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 ISO_LIKE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2}|\s+[A-Z]{2,5})?$")
+HUMAN_DATE_RE = re.compile(
+    r"^(?P<mon>[A-Za-z]{3,9})\s+(?P<day>\d{1,2})(?:,?\s+(?P<year>\d{4}))?"
+    r"(?:,?\s+at\s+|\s+|,\s*)(?P<hour>\d{1,2}):(?P<min>\d{2})(?::(?P<sec>\d{2}))?"
+    r"(?:\s*(?P<ampm>AM|PM))?(?:\s+(?P<tz>[A-Z]{2,5}|[+-]\d{2}:?\d{2}))?$",
+    re.IGNORECASE,
+)
+MONTH_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+TZ_ABBR_HOURS: dict[str, float] = {
+    "UTC": 0, "GMT": 0, "Z": 0,
+    "HKT": 8, "CST": 8, "SGT": 8, "BJT": 8, "AWST": 8,
+    "JST": 9, "KST": 9,
+    "IST": 5.5,
+    "CET": 1, "CEST": 2, "BST": 1,
+    "PST": -8, "PDT": -7, "MST": -7, "MDT": -6, "EST": -5, "EDT": -4,
+}
 
 SENSITIVE_VALUE_PATTERNS = [
     re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|sk_[A-Za-z0-9_-]{12,}|pk_[A-Za-z0-9_-]{12,})"),
@@ -143,6 +163,58 @@ def check_non_neg_number(val: Any, field: str) -> float:
     return f
 
 
+def _parse_tz_offset(tz_str: str | None, default_hours: float = 8.0) -> timezone:
+    if not tz_str:
+        return timezone(timedelta(hours=default_hours))
+    t = tz_str.strip().upper()
+    if t in TZ_ABBR_HOURS:
+        return timezone(timedelta(hours=TZ_ABBR_HOURS[t]))
+    m = re.match(r"^([+-])(\d{2}):?(\d{2})$", t)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        return timezone(sign * timedelta(hours=int(m.group(2)), minutes=int(m.group(3))))
+    return timezone(timedelta(hours=default_hours))
+
+
+def _parse_human_date(s: str, now_unix: float | None = None) -> str | None:
+    m = HUMAN_DATE_RE.match(s.strip())
+    if not m:
+        return None
+    mon = MONTH_MAP.get(m.group("mon").lower())
+    if not mon:
+        return None
+    day = int(m.group("day"))
+    hour = int(m.group("hour"))
+    minute = int(m.group("min"))
+    sec = int(m.group("sec") or "0")
+    ampm = (m.group("ampm") or "").upper()
+    if ampm:
+        if not (1 <= hour <= 12):
+            return None
+        if ampm == "AM":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = 12 if hour == 12 else hour + 12
+    elif not (0 <= hour <= 23):
+        return None
+    if not (0 <= minute <= 59 and 0 <= sec <= 59):
+        return None
+
+    tz = _parse_tz_offset(m.group("tz"))
+    now_dt = datetime.fromtimestamp(time.time() if now_unix is None else now_unix, tz=tz)
+    year = int(m.group("year")) if m.group("year") else now_dt.year
+    try:
+        dt = datetime(year, mon, day, hour, minute, sec, tzinfo=tz)
+    except ValueError:
+        return None
+    if not m.group("year") and (now_dt - dt).total_seconds() > 60 * 86400:
+        try:
+            dt = datetime(year + 1, mon, day, hour, minute, sec, tzinfo=tz)
+        except ValueError:
+            pass
+    return dt.isoformat(timespec="seconds")
+
+
 def normalize_timestamp(val: Any, field: str) -> str | None:
     if val is None:
         return None
@@ -150,9 +222,23 @@ def normalize_timestamp(val: Any, field: str) -> str | None:
         s = check_safe_string(val, field, 64)
         if not s:
             return None
-        if not ISO_LIKE_RE.match(s):
-            raise ValidationError("invalid_timestamp", f"Field '{field}' must be ISO-8601 date/time")
-        return s
+        if ISO_LIKE_RE.match(s):
+            # Convert trailing timezone abbr like "2026-12-30 01:41 HKT" to ISO-8601
+            m_abbr = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?\s+([A-Z]{2,5})$", s)
+            if m_abbr:
+                tz = _parse_tz_offset(m_abbr.group(4))
+                hh, mm = map(int, m_abbr.group(2).split(":"))
+                ss = int(m_abbr.group(3) or "0")
+                yy, mo, dd = map(int, m_abbr.group(1).split("-"))
+                try:
+                    return datetime(yy, mo, dd, hh, mm, ss, tzinfo=tz).isoformat(timespec="seconds")
+                except ValueError:
+                    raise ValidationError("invalid_timestamp", f"Field '{field}' has invalid date/time")
+            return s
+        human = _parse_human_date(s)
+        if human is not None:
+            return human
+        raise ValidationError("invalid_timestamp", f"Field '{field}' must be ISO-8601 or readable date/time")
     if is_finite_number(val):
         f = float(val)
         if f > 1e12:

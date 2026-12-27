@@ -135,6 +135,19 @@ class RelayServerTest(unittest.TestCase):
         self.assertIn("ageSeconds", fetched)
         self.assertFalse(fetched["stale"])
 
+        # Human-readable Muse reset format e.g. "Dec 30 at 1:41 AM HKT"
+        muse_human = {
+            "plan": "free",
+            "usedPercent": 76,
+            "remainingPercent": 24,
+            "weeklyReset": "Dec 30 at 1:41 AM HKT",
+            "weekly": {"usedPercent": 76, "remainingPercent": 24, "reset": "Dec 30 at 1:41 AM HKT"},
+            "permanent": {"usedPercent": 0, "remainingPercent": 100, "remainingTokens": 4000000000},
+        }
+        code, saved2 = self._req("PUT", "/api/v1/usage/muse", muse_human, token=self.write_key)
+        self.assertEqual(code, 200)
+        self.assertTrue(saved2["data"]["items"][0]["resetAt"].endswith("-12-30T01:41:00+08:00"))
+
     def test_unified_codex_and_deepseek_and_summary(self) -> None:
         codex_payload = {
             "schemaVersion": 1,
