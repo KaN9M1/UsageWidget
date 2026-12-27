@@ -183,31 +183,63 @@ if [[ "${HTTPS_MODE}" == "caddy" ]]; then
   else
     if ! command -v caddy >/dev/null 2>&1; then
       echo "    安装 Caddy..."
+      CADDY_APT_OK=0
       case "${PKG_MGR}" in
         apt)
           export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
-          if ! apt-get install -y --no-install-recommends caddy >/dev/null 2>&1; then
-            apt-get install -y --no-install-recommends debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null
-            curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-            curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-            apt-get update -qq
-            apt-get install -y caddy >/dev/null
+          if apt-get update -qq 2>/dev/null && apt-get install -y --no-install-recommends caddy >/dev/null 2>&1; then
+            CADDY_APT_OK=1
           fi
           ;;
         dnf|yum)
-          "${PKG_MGR}" install -y 'dnf-command(copr)' >/dev/null 2>&1 || true
-          "${PKG_MGR}" copr enable -y @caddy/caddy >/dev/null 2>&1 || true
-          "${PKG_MGR}" install -y caddy >/dev/null
-          ;;
-        *)
-          echo "[Error] 请先手动安装 Caddy 后重跑脚本" >&2
-          exit 1
+          if "${PKG_MGR}" install -y caddy >/dev/null 2>&1; then
+            CADDY_APT_OK=1
+          fi
           ;;
       esac
+
+      if [[ "${CADDY_APT_OK}" -eq 0 ]]; then
+        ARCH="$(uname -m)"
+        case "${ARCH}" in
+          x86_64|amd64) CADDY_ARCH="amd64" ;;
+          aarch64|arm64) CADDY_ARCH="arm64" ;;
+          armv7l|armhf) CADDY_ARCH="arm" ;;
+          *) echo "[Error] 不支持的架构: ${ARCH}" >&2; exit 1 ;;
+        esac
+        echo "    apt/包源不可用，改用 Caddy 官方静态二进制 (${CADDY_ARCH})..."
+        curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=${CADDY_ARCH}" -o /usr/local/bin/caddy.tmp
+        chmod 755 /usr/local/bin/caddy.tmp
+        mv -f /usr/local/bin/caddy.tmp /usr/local/bin/caddy
+      fi
     fi
 
-    install -d -m 755 /etc/caddy/conf.d
+    CADDY_BIN="$(command -v caddy)"
+    install -d -m 755 /etc/caddy /etc/caddy/conf.d /var/lib/caddy
+    if [[ "${HAS_SYSTEMD}" -eq 1 ]] && ! systemctl list-unit-files 2>/dev/null | grep -q '^caddy\.service'; then
+      cat > /etc/systemd/system/caddy.service <<EOF
+[Unit]
+Description=Caddy Web Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+Environment=XDG_DATA_HOME=/var/lib/caddy
+Environment=XDG_CONFIG_HOME=/etc/caddy
+ExecStart=${CADDY_BIN} run --environ --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=${CADDY_BIN} reload --config /etc/caddy/Caddyfile --adapter caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+      systemctl daemon-reload
+    fi
+
     cat > /etc/caddy/conf.d/usage-relay.caddy <<EOF
 ${DOMAIN} {
     encode zstd gzip
@@ -228,7 +260,7 @@ EOF
       fi
     fi
 
-    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+    "${CADDY_BIN}" validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
     ENABLE_CADDY=1
     echo "    已生成 Caddy 配置: /etc/caddy/conf.d/usage-relay.caddy (${DOMAIN} -> 127.0.0.1:8787)"
   fi
@@ -313,7 +345,7 @@ EOF
   if [[ "${ENABLE_CADDY}" -eq 1 ]]; then
     cat > /etc/supervisor/conf.d/usage-relay-caddy.conf <<EOF
 [program:usage-relay-caddy]
-command=/usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+command=${CADDY_BIN} run --config /etc/caddy/Caddyfile --adapter caddyfile
 autostart=true
 autorestart=true
 startsecs=3
