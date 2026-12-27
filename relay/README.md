@@ -49,7 +49,7 @@
 
 ## 3. 安全设计
 
-- **读写密钥分离**：`RELAY_READ_KEY` 与 `RELAY_WRITE_KEY` 各自独立（32 字节 URL-safe 随机串），使用 `hmac.compare_digest` 恒定时间比对；`UsageWidget.ini` 仅需 `WriteKey`，糖糖查询汇总仅需 `ReadKey`。
+- **读写密钥分离**：`RELAY_READ_KEY` 与 `RELAY_WRITE_KEY` 各自独立（32 字节 URL-safe 随机串），使用 `hmac.compare_digest` 恒定时间比对；`UsageWidget.ini` 仅需 `WriteKey`，Muse 查询汇总仅需 `ReadKey`。
 - **密钥不入库**：密钥仅存于服务器 `/etc/usage-relay/relay.env`（权限 `600`），仓库只保留 [.env.example](.env.example)。
 - **输入白名单与敏感内容拦截**：请求体上限 `64 KiB`、强制 `application/json`、严格字段白名单拒绝未知键，并对字符串值拦截常见密钥/JWT/Cookie/邮箱模式。
 - **限流与日志脱敏**：默认每 IP 读 60 次/分、写 30 次/分（仅当来自 `127.0.0.1/::1` 时信任反代头 `CF-Connecting-IP` / `X-Forwarded-For`）；日志轮转且不记录 `Authorization` 头或密钥。
@@ -125,4 +125,4 @@ sudo rm -f /etc/usage-relay/relay.env
 cd /opt/UsageWidget-repo/relay && sudo RELAY_DOMAIN=usage.<你的域名> bash deploy.sh
 ```
 
-糖糖（Muse）拉取汇总与微信汇报说明见 [MUSE_INTEGRATION.md](MUSE_INTEGRATION.md)。
+Muse 拉取汇总与微信汇报说明见 [MUSE_INTEGRATION.md](MUSE_INTEGRATION.md)。

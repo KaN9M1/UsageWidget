@@ -1,17 +1,17 @@
-# 糖糖（Muse）对接中转站使用说明
+# Muse 对接中转站使用说明
 
-本文档用于指导「糖糖（Muse）」从云端中转站拉取全部 AI 额度汇总，并整理成简洁的微信汇报文本发送给用户。
+本文档用于指导「Muse」从云端中转站拉取全部 AI 额度汇总，并整理成简洁的微信汇报文本发送给用户。
 
 ---
 
 ## 1. 基本信息与密钥存放规范
 
-- **中转站地址**：`https://usage.example.com`（如后续更换域名，以用户最新配置为准）
-- **所需密钥**：糖糖只需 **读密钥（`RELAY_READ_KEY`）**，仅用于 `GET` 查询，无写入权限。
+- **中转站地址**：`https://usage.nolovenowar.top`（如后续更换域名，以用户最新配置为准）
+- **所需密钥**：Muse 只需 **读密钥（`RELAY_READ_KEY`）**，仅用于 `GET` 查询，无写入权限。
 - **密钥存放位置（严禁写进代码、日志、聊天记录或 Git 仓库）**：
   - 推荐存入环境变量 `USAGE_RELAY_READ_KEY`，或单独的受保护本地文件（如 `~/.config/usage-relay/read.key`，权限 `chmod 600`），运行时读取；
   - 日志与回复消息中**严禁打印**密钥明文或 `Authorization` 请求头。
-  - *(若后续启用糖糖直接推送 Muse 额度，再另行单独存放 `USAGE_RELAY_WRITE_KEY`，不要与读密钥混用。)*
+  - *(若后续启用 Muse 直接推送额度，再另行单独存放 `USAGE_RELAY_WRITE_KEY`，不要与读密钥混用。)*
 
 ---
 
@@ -146,7 +146,7 @@ curl -fsS "https://usage.example.com/api/v1/summary" \
 - **Muse**：白天（北京时间 12:00–24:00）超过 **15 分钟（900 秒）**、夜里（00:00–12:00）超过 **100 分钟（6000 秒）** 判为 `stale: true`；
 - **其他来源**（Codex / Antigravity / DeepSeek / Claude 等）：默认超过 **2 小时（7200 秒）** 判为 `stale: true`。
 
-**糖糖汇报时必须遵守**：
+**Muse 汇报时必须遵守**：
 1. **`stale: false`**：正常展示，并注明「更新于 X 分钟前」（将 `ageSeconds` 换算为分钟/小时）。
 2. **`stale: true`**：必须在该来源后显式标注 **`⚠️ 已过期（X小时前，电脑可能已离线）`**，**严禁把旧快照当成当前实时额度**。
 3. **重置时间换算**：将 `resetAt` 统一转换为北京时间（UTC+8）可读格式（如 `12-30 01:41` 或 `今日 19:44`）。
@@ -197,11 +197,11 @@ curl -fsS "https://usage.example.com/api/v1/summary" \
 
 ---
 
-## 5. （可选）糖糖直接推送 Muse 额度
+## 5. （可选）Muse 直接推送自身额度
 
-当前默认由本机 UsageWidget 统一上传所有已启用来源。如果日后希望 PC 关机时糖糖也能独立更新云端 Muse 额度：
+当前默认由本机 UsageWidget 统一上传所有已启用来源。如果日后希望 PC 关机时 Muse 也能独立更新云端 Muse 额度：
 1. 在本机 `UsageWidget.ini` 的 `[Relay]` 中设置 `ExcludeSources=Muse`（避免覆盖）；
-2. 糖糖直接使用**原有 `muse-usage.json` 格式**（无需改字段）调用 `PUT /api/v1/usage/muse`：
+2. Muse 直接使用**原有 `muse-usage.json` 格式**（无需改字段）调用 `PUT /api/v1/usage/muse`：
 
 ```bash
 curl -fsS -X PUT "https://usage.example.com/api/v1/usage/muse" \

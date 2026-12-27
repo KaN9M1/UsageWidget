@@ -10,11 +10,11 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
 ![Language](https://img.shields.io/badge/C%2B%2B-Win32%20%7C%20WinHTTP%20%7C%20WIC-555555?style=flat-square)
-![Size](https://img.shields.io/badge/Binary-~356%20KB-2ea44f?style=flat-square)
+![Size](https://img.shields.io/badge/Binary-~380%20KB-2ea44f?style=flat-square)
 ![Memory](https://img.shields.io/badge/RAM-~2.4%20MB-2ea44f?style=flat-square)
 ![License](https://img.shields.io/badge/License-MITNC--1.0-orange?style=flat-square)
 
-[下载最新版本 (Releases)](https://github.com/KaN9M1/UsageWidget/releases/latest) · [功能特性](#功能特性) · [Meta Muse 定时任务方案](#meta-muse-数据来源与定时任务方案) · [从源码构建](#从源码构建)
+[下载最新版本 (Releases)](https://github.com/KaN9M1/UsageWidget/releases/latest) · [功能特性](#功能特性) · [云端中转站（可选）](#云端中转站可选) · [Meta Muse 定时任务方案](#meta-muse-数据来源与定时任务方案) · [从源码构建](#从源码构建)
 
 </div>
 
@@ -61,7 +61,7 @@
 
 ## 功能特性
 
-- **单文件、零运行时依赖**：原生 C++ / Win32 + WinHTTP + WIC，静态 CRT 编译，体积仅约 **356 KB**。
+- **单文件、零运行时依赖**：原生 C++ / Win32 + WinHTTP + WIC，静态 CRT 编译，体积仅约 **380 KB**。
 - **极低系统占用**：开启 Windows 效率模式（EcoQoS）并禁用本进程输入法注入（避免输入法 DLL 拖高内存），空闲时专用工作集约 **2.4 MB**，空闲 CPU 接近 **0%**。
 - **仅背景透明 + 抗锯齿圆角**：基于 `UpdateLayeredWindow` + 双底色 Alpha 恢复合成，调整**背景不透明度**时文字、数字与进度条始终保持 100% 锐利不透明。
 - **支持 5 种数据源**：
@@ -82,6 +82,7 @@
   - **外观**：深色主题 / 浅色主题（白底黑字）、自选背景图片（PNG / JPG / BMP / WebP，等比铺满裁剪）、背景不透明度（`100%` ~ `0%`）
   - **语言 / Language**：中文（默认）/ English 全界面即时切换，无需重新请求接口
   - 窗口置顶、开机自启、打开配置文件、打开程序目录
+- **可选云端额度中转上传（`[Relay]`）**：支持将本机采集到的非敏感额度摘要在后台静默上传至自建中转站（默认关闭，失败指数退避重试、不弹窗不阻塞），便于 Muse 或其他客户端按需拉取全平台额度汇总。
 - 整窗任意位置可拖动，自动记忆窗口位置与每显示器 DPI 缩放。
 
 ---
@@ -96,7 +97,24 @@
    - **DeepSeek**：在 `[DeepSeek]` 中填入 `ApiKey=`，或设置环境变量 `DEEPSEEK_API_KEY`（推荐，避免明文写入配置文件）。可选设置 `LowBalance=10` 与 `Budget=0`（`>0` 时同时显示比例条）。
    - **Claude**：运行 `claude login` 生成 `%USERPROFILE%\.claude\.credentials.json`，或在 `[Claude]` 填入 `AccessToken=` / 设置环境变量 `CLAUDE_CODE_OAUTH_TOKEN`。
 
-> **隐私说明**：所有凭据仅在本地读取并直接发送至对应服务官方域名，不会上传到任何第三方服务器。`UsageWidget.ini`、`raw_*.txt` 与 `muse-usage.json` 均已加入 `.gitignore`。
+> **隐私说明**：所有账号凭据仅在本地读取并直接发送至对应服务官方域名，绝不会上传到第三方服务器或自建中转站（可选 `[Relay]` 仅上传额度百分比、余额与重置时间等非敏感字段）。`UsageWidget.ini`、`raw_*.txt`、`muse-usage.json` 与 `*.env` 均已加入 `.gitignore`。
+
+---
+
+## 云端中转站（可选）
+
+仓库内置了零依赖 Python 3 额度中转服务（见 [relay/README.md](relay/README.md)）及 Muse 汇总对接文档（见 [relay/MUSE_INTEGRATION.md](relay/MUSE_INTEGRATION.md)），支持一键部署（Caddy 自动 HTTPS 或 Cloudflare Tunnel）、读写双密钥隔离、按来源及昼夜双档过期（`stale`）判定。
+
+在 `UsageWidget.ini` 末尾追加以下配置即可开启后台静默上传（仅需写密钥 `WriteKey`）：
+
+```ini
+[Relay]
+Url=https://usage.example.com
+WriteKey=<你的 RELAY_WRITE_KEY>
+UploadEnabled=1
+UploadIntervalMinutes=5
+ExcludeSources=
+```
 
 ---
 
