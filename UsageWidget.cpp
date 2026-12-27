@@ -150,6 +150,44 @@ static std::wstring ToWide(const std::string& s) {
     return w;
 }
 
+static std::string ToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return "";
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+static std::string JsonEscape(const std::string& s) {
+    std::string o; o.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': o += "\\\""; break;
+        case '\\': o += "\\\\"; break;
+        case '\b': o += "\\b"; break;
+        case '\f': o += "\\f"; break;
+        case '\n': o += "\\n"; break;
+        case '\r': o += "\\r"; break;
+        case '\t': o += "\\t"; break;
+        default:
+            if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
+            else o += (char)c;
+        }
+    }
+    return o;
+}
+
+static std::string FormatIsoUtc(time_t t) {
+    if (t <= 0) return "";
+    struct tm gm = {};
+    if (gmtime_s(&gm, &t) != 0) return "";
+    char b[32];
+    snprintf(b, sizeof(b), "%04d-%02d-%02dT%02d:%02d:%02dZ",
+        gm.tm_year + 1900, gm.tm_mon + 1, gm.tm_mday, gm.tm_hour, gm.tm_min, gm.tm_sec);
+    return b;
+}
+
 static std::string NormKey(const std::string& k) {
     std::string r;
     for (char c : k) { if (c == '_' || c == '-' || c == ' ') continue; r += (char)tolower((unsigned char)c); }
@@ -237,6 +275,11 @@ struct Item {
     double remain = -1;
     time_t reset = 0;
     bool showBar = true;
+    // 用于中转站统一格式上传的结构化字段（不含敏感信息）
+    bool isBalance = false, avail = true;
+    std::string currency;
+    double balance = NAN, grantedBal = NAN, toppedBal = NAN;
+    double remainingTokens = NAN, totalTokens = NAN;
 };
 
 static void Extract(const JVal& v, const std::string& ctx, const std::string& parentKey, std::vector<Item>& out) {
@@ -473,6 +516,62 @@ static bool WinHttpGet(const wchar_t* host, const wchar_t* path, const wchar_t* 
     return ok;
 }
 
+static bool WinHttpRequest(const wchar_t* method, const std::wstring& fullUrl, const wchar_t* ua,
+    const std::wstring& extraHeaders, const std::string& reqBody, std::string& respBody, DWORD& status) {
+    status = 0; respBody.clear();
+    URL_COMPONENTS uc = {};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {}, path[1024] = {};
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 1024;
+    if (!WinHttpCrackUrl(fullUrl.c_str(), (DWORD)fullUrl.size(), 0, &uc) || !host[0]) return false;
+    bool isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    if (!isHttps && uc.nScheme != INTERNET_SCHEME_HTTP) return false;
+    if (!path[0]) wcscpy_s(path, L"/");
+
+    HINTERNET hSes = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSes) return false;
+    WinHttpSetTimeouts(hSes, 6000, 6000, 8000, 10000);
+    bool ok = false;
+    HINTERNET hCon = WinHttpConnect(hSes, host, uc.nPort, 0);
+    if (hCon) {
+        HINTERNET hReq = WinHttpOpenRequest(hCon, method, path,
+            nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, isHttps ? WINHTTP_FLAG_SECURE : 0);
+        if (hReq) {
+            LPVOID bodyPtr = reqBody.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)reqBody.data();
+            DWORD bodyLen = (DWORD)reqBody.size();
+            if (WinHttpSendRequest(hReq, extraHeaders.c_str(), (DWORD)extraHeaders.size(), bodyPtr, bodyLen, bodyLen, 0) &&
+                WinHttpReceiveResponse(hReq, nullptr)) {
+                DWORD sz = sizeof(status);
+                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+                if (status >= 200 && status < 300) {
+                    char buf[4096]; DWORD avail = 0;
+                    while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                        DWORD got = 0;
+                        DWORD toRead = std::min<DWORD>(avail, sizeof(buf));
+                        if (!WinHttpReadData(hReq, buf, toRead, &got) || !got) break;
+                        respBody.append(buf, got);
+                        if (respBody.size() > (2u << 20)) break;
+                    }
+                    ok = true;
+                }
+            }
+            WinHttpCloseHandle(hReq);
+        }
+        WinHttpCloseHandle(hCon);
+    }
+    WinHttpCloseHandle(hSes);
+    return ok;
+}
+
+static std::wstring JoinRelayUrl(std::wstring base, const wchar_t* path) {
+    while (!base.empty() && (base.back() == L'/' || base.back() == L' ' || base.back() == L'\t')) base.pop_back();
+    while (!base.empty() && (base.front() == L' ' || base.front() == L'\t')) base.erase(0, 1);
+    return base + path;
+}
+
 static bool FetchCodexApi(Result& r, std::wstring& errZh, std::wstring& errEn) {
     std::wstring token, accountId;
     if (!LoadCodexAuth(token, accountId)) { errZh = L"无 auth.json 令牌"; errEn = L"No auth.json token"; return false; }
@@ -577,6 +676,8 @@ static Result FetchDeepSeek(const std::wstring& cfgKey, double lowBal, double bu
             it.labelEn = multi ? (L"Balance (" + ToWide(cur) + L")") : L"Balance";
             it.valueText = valBuf;
             it.subText = subZh; it.subTextEn = subEn;
+            it.isBalance = true; it.avail = avail; it.currency = cur;
+            it.balance = total; it.grantedBal = granted; it.toppedBal = topped;
             double thresh = lowBal > 0 ? lowBal : 10.0;
             it.showBar = (budget > 0);
             if (!avail || total <= thresh) it.remain = 10.0;
@@ -810,25 +911,68 @@ static bool ExtractAntigravity(const JVal& root, std::vector<Item>& out) {
     return !out.empty();
 }
 
+static int TzAbbrOffsetMin(const std::string& s) {
+    if (s.find("HKT") != std::string::npos || s.find("CST") != std::string::npos ||
+        s.find("SGT") != std::string::npos || s.find("BJT") != std::string::npos) return 8 * 60;
+    if (s.find("JST") != std::string::npos || s.find("KST") != std::string::npos) return 9 * 60;
+    if (s.find("UTC") != std::string::npos || s.find("GMT") != std::string::npos) return 0;
+    if (s.find("PDT") != std::string::npos) return -7 * 60;
+    if (s.find("PST") != std::string::npos) return -8 * 60;
+    if (s.find("EDT") != std::string::npos) return -4 * 60;
+    if (s.find("EST") != std::string::npos) return -5 * 60;
+    return 99999;
+}
+
 static time_t ParseMuseTime(const std::string& s) {
+    if (s.find('T') != std::string::npos) {
+        if (time_t iso = ParseIso(s)) return iso;
+    }
     int Y, M, D, h = 0, m = 0; double sec = 0;
     int got = sscanf_s(s.c_str(), "%d-%d-%d %d:%d:%lf", &Y, &M, &D, &h, &m, &sec);
-    if (got < 3) return ParseIso(s);
-    struct tm t = {}; t.tm_year = Y - 1900; t.tm_mon = M - 1; t.tm_mday = D;
-    t.tm_hour = h; t.tm_min = m; t.tm_sec = (int)sec;
-    // 识别常见末尾时区缩写（如 "2026-12-30 01:41 HKT"）
-    int tzOffMin = 99999;
-    if (s.find("HKT") != std::string::npos || s.find("CST") != std::string::npos ||
-        s.find("SGT") != std::string::npos || s.find("BJT") != std::string::npos) tzOffMin = 8 * 60;
-    else if (s.find("JST") != std::string::npos || s.find("KST") != std::string::npos) tzOffMin = 9 * 60;
-    else if (s.find("UTC") != std::string::npos || s.find("GMT") != std::string::npos) tzOffMin = 0;
-    else if (s.find("PDT") != std::string::npos) tzOffMin = -7 * 60;
-    else if (s.find("PST") != std::string::npos) tzOffMin = -8 * 60;
-    else if (s.find("EDT") != std::string::npos) tzOffMin = -4 * 60;
-    else if (s.find("EST") != std::string::npos) tzOffMin = -5 * 60;
-    if (tzOffMin != 99999) return _mkgmtime(&t) - (time_t)tzOffMin * 60;
-    t.tm_isdst = -1;
-    return mktime(&t);
+    if (got >= 5) {
+        struct tm t = {}; t.tm_year = Y - 1900; t.tm_mon = M - 1; t.tm_mday = D;
+        t.tm_hour = h; t.tm_min = m; t.tm_sec = (int)sec;
+        int tzOffMin = TzAbbrOffsetMin(s);
+        if (tzOffMin != 99999) return _mkgmtime(&t) - (time_t)tzOffMin * 60;
+        if (time_t iso = ParseIso(s)) return iso;
+        t.tm_isdst = -1;
+        return mktime(&t);
+    }
+    if (time_t iso = ParseIso(s)) return iso;
+
+    // 兼容英文日期格式（如 "Dec 30 at 1:41 AM HKT"）
+    static const char* MONTHS[] = { "jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec" };
+    char monBuf[16] = {};
+    int day = 0, hh = 0, mm = 0;
+    if (sscanf_s(s.c_str(), "%15[A-Za-z] %d at %d:%d", monBuf, (unsigned)sizeof(monBuf), &day, &hh, &mm) >= 4 ||
+        sscanf_s(s.c_str(), "%15[A-Za-z] %d, %d:%d", monBuf, (unsigned)sizeof(monBuf), &day, &hh, &mm) >= 4) {
+        std::string ml;
+        for (char c : std::string(monBuf)) ml += (char)tolower((unsigned char)c);
+        int mon = -1;
+        for (int i = 0; i < 12; ++i) if (ml.rfind(MONTHS[i], 0) == 0) { mon = i; break; }
+        if (mon >= 0 && day >= 1 && day <= 31) {
+            if (s.find("PM") != std::string::npos || s.find("pm") != std::string::npos) {
+                if (hh < 12) hh += 12;
+            } else if (s.find("AM") != std::string::npos || s.find("am") != std::string::npos) {
+                if (hh == 12) hh = 0;
+            }
+            int tzOffMin = TzAbbrOffsetMin(s);
+            if (tzOffMin == 99999) tzOffMin = 8 * 60;
+            time_t now = time(nullptr);
+            time_t adj = now + (time_t)tzOffMin * 60;
+            struct tm nt = {}; gmtime_s(&nt, &adj);
+            struct tm t = {};
+            t.tm_year = nt.tm_year; t.tm_mon = mon; t.tm_mday = day;
+            t.tm_hour = hh; t.tm_min = mm; t.tm_sec = 0;
+            time_t res = _mkgmtime(&t) - (time_t)tzOffMin * 60;
+            if (now - res > 60 * 86400) {
+                t.tm_year += 1;
+                res = _mkgmtime(&t) - (time_t)tzOffMin * 60;
+            }
+            return res;
+        }
+    }
+    return 0;
 }
 
 static std::wstring FormatTokensNum(double n) {
@@ -890,10 +1034,13 @@ static bool ExtractMuse(const JVal& root, Result& r) {
             if (std::isnan(tot)) if (auto lt = perm->get("limitTokens")) NumOf(*lt, tot);
             if (std::isnan(tot) && !std::isnan(tok) && rem > 0.0) tot = tok / (rem / 100.0);
             if (!std::isnan(tok) && tok >= 0) {
-                if (!std::isnan(tot) && tot > 0)
+                it.remainingTokens = tok;
+                if (!std::isnan(tot) && tot > 0) {
+                    it.totalTokens = tot;
                     it.subText = it.subTextEn = FormatTokensNum(tok) + L" / " + FormatTokensNum(tot);
-                else
+                } else {
                     it.subText = it.subTextEn = FormatTokensNum(tok) + L" tokens";
+                }
             }
             r.items.push_back(std::move(it));
         }
@@ -942,6 +1089,114 @@ static Result FetchCli(const std::wstring& cmd, const std::wstring& rawPath) {
     return r;
 }
 
+static time_t FileMtimeUnix(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    ULARGE_INTEGER ui;
+    ui.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    ui.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    if (ui.QuadPart < 116444736000000000ULL) return 0;
+    return (time_t)((ui.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
+static std::string SourceSlug(const std::wstring& key) {
+    std::string s = ToUtf8(key), out;
+    for (char c : s) {
+        if (c >= 'A' && c <= 'Z') out += (char)(c - 'A' + 'a');
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') out += c;
+    }
+    return out;
+}
+
+static std::string ItemSlug(const Item& it, size_t idx) {
+    std::string raw = ToUtf8(it.labelEn.empty() ? it.label : it.labelEn);
+    std::string slug;
+    bool prevDash = false;
+    for (unsigned char c : raw) {
+        if (c >= 'A' && c <= 'Z') { slug += (char)(c - 'A' + 'a'); prevDash = false; }
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { slug += (char)c; prevDash = false; }
+        else if (!slug.empty() && !prevDash) { slug += '-'; prevDash = true; }
+    }
+    while (!slug.empty() && slug.back() == '-') slug.pop_back();
+    if (slug.empty()) { char b[32]; snprintf(b, sizeof(b), "item-%zu", idx + 1); slug = b; }
+    if (slug.size() > 48) slug.resize(48);
+    return slug;
+}
+
+static std::string SerializeUnifiedJson(const std::string& source, const Result& r) {
+    std::string j = "{\"schemaVersion\":1,\"source\":\"" + JsonEscape(source) + "\"";
+    if (source == "deepseek") {
+        std::string st = ToUtf8(r.extraEn.empty() ? r.extra : r.extraEn);
+        if (!st.empty()) j += ",\"status\":\"" + JsonEscape(st) + "\"";
+    } else {
+        std::string pl = ToUtf8(r.extraEn.empty() ? r.extra : r.extraEn);
+        if (!pl.empty()) j += ",\"plan\":\"" + JsonEscape(pl) + "\"";
+    }
+    std::string upd = FormatIsoUtc(r.dataTime ? r.dataTime : time(nullptr));
+    if (!upd.empty()) j += ",\"updatedAt\":\"" + upd + "\"";
+
+    j += ",\"items\":[";
+    bool first = true;
+    for (size_t i = 0; i < r.items.size() && i < 32; ++i) {
+        const Item& it = r.items[i];
+        if (!it.isBalance && it.remain < 0) continue;
+        if (!first) j += ",";
+        first = false;
+
+        std::string id = ItemSlug(it, i);
+        std::string lbl = ToUtf8(it.label.empty() ? L"额度" : it.label);
+        std::string lblEn = ToUtf8(it.labelEn.empty() ? it.label : it.labelEn);
+        const char* kind = it.isBalance ? "balance" : (!std::isnan(it.remainingTokens) ? "tokens" : "quota");
+
+        j += "{\"id\":\"" + JsonEscape(id) + "\"";
+        j += ",\"label\":\"" + JsonEscape(lbl) + "\"";
+        if (!lblEn.empty()) j += ",\"labelEn\":\"" + JsonEscape(lblEn) + "\"";
+        j += ",\"kind\":\""; j += kind; j += "\"";
+
+        char nb[64];
+        if (it.isBalance) {
+            if (!it.currency.empty()) j += ",\"currency\":\"" + JsonEscape(it.currency) + "\"";
+            if (!std::isnan(it.balance)) { snprintf(nb, sizeof(nb), "%.4f", it.balance); j += ",\"balance\":"; j += nb; }
+            if (!std::isnan(it.grantedBal)) { snprintf(nb, sizeof(nb), "%.4f", it.grantedBal); j += ",\"grantedBalance\":"; j += nb; }
+            if (!std::isnan(it.toppedBal)) { snprintf(nb, sizeof(nb), "%.4f", it.toppedBal); j += ",\"toppedUpBalance\":"; j += nb; }
+            j += it.avail ? ",\"available\":true" : ",\"available\":false";
+            if (!it.subText.empty()) j += ",\"subText\":\"" + JsonEscape(ToUtf8(it.subText)) + "\"";
+            if (!it.subTextEn.empty()) j += ",\"subTextEn\":\"" + JsonEscape(ToUtf8(it.subTextEn)) + "\"";
+        } else {
+            double rem = std::min(100.0, std::max(0.0, it.remain));
+            double used = std::min(100.0, std::max(0.0, 100.0 - rem));
+            snprintf(nb, sizeof(nb), "%.2f", rem); j += ",\"remainingPercent\":"; j += nb;
+            snprintf(nb, sizeof(nb), "%.2f", used); j += ",\"usedPercent\":"; j += nb;
+            if (it.reset > 0) {
+                std::string rst = FormatIsoUtc(it.reset);
+                if (!rst.empty()) j += ",\"resetAt\":\"" + rst + "\"";
+            }
+            if (!std::isnan(it.remainingTokens) && it.remainingTokens >= 0) {
+                snprintf(nb, sizeof(nb), "%.0f", std::round(it.remainingTokens));
+                j += ",\"remainingTokens\":"; j += nb;
+            }
+            if (!std::isnan(it.totalTokens) && it.totalTokens > 0) {
+                snprintf(nb, sizeof(nb), "%.0f", std::round(it.totalTokens));
+                j += ",\"totalTokens\":"; j += nb;
+            }
+        }
+        j += "}";
+    }
+    j += "]}";
+    return first ? "" : j;
+}
+
+static bool UploadToRelay(const std::wstring& relayUrl, const std::wstring& writeKey,
+    const std::string& source, const std::string& jsonBody, DWORD& status) {
+    if (relayUrl.empty() || writeKey.empty() || source.empty() || jsonBody.empty()) return false;
+    std::wstring path = L"/api/v1/usage/" + ToWide(source);
+    std::wstring url = JoinRelayUrl(relayUrl, path.c_str());
+    std::wstring hdrs = L"Authorization: Bearer " + writeKey
+        + L"\r\nContent-Type: application/json\r\nAccept: application/json\r\n";
+    std::string resp;
+    return WinHttpRequest(L"PUT", url, L"UsageWidget/1.0", hdrs, jsonBody, resp, status);
+}
+
 // ============================================================ 全局状态
 enum { KIND_CODEX = 0, KIND_CLI = 1, KIND_DEEPSEEK = 2, KIND_CLAUDE = 3 };
 struct Source {
@@ -953,6 +1208,10 @@ struct Source {
     Result res; bool hasRes = false, busy = false;
     ULONGLONG lastStart = 0;
     std::wstring codexPath; FILETIME codexMt = {};
+    // 中转站后台上传状态（静默重试 + 指数退避，不影响界面显示）
+    bool uploading = false;
+    ULONGLONG lastUploadOk = 0, nextUploadAfter = 0;
+    int uploadFailCount = 0;
 };
 
 static HWND g_hwnd;
@@ -961,6 +1220,9 @@ static HFONT g_fTitle, g_fText, g_fSmall, g_fPct;
 static std::wstring g_dir, g_ini;
 static std::vector<Source> g_src;
 static int g_cliMin = 5, g_bgAlpha = 235, g_width = 280;
+static std::wstring g_relayUrl, g_relayWriteKey, g_relayExclude;
+static bool g_relayUpload = false;
+static int g_relayUploadMin = 5;
 static bool g_top = true, g_light = false, g_compact = false, g_btnHover = false;
 static RECT g_toggleRc = {};
 static int g_curW = 280, g_curH = 120;
@@ -970,6 +1232,7 @@ static int g_bgCacheW = 0, g_bgCacheH = 0;
 static std::wstring g_bgCachePath;
 
 #define WM_APP_RESULT (WM_APP + 1)
+#define WM_APP_UPLOAD_DONE (WM_APP + 2)
 enum {
     ID_REFRESH = 1, ID_COMPACT, ID_TOP, ID_LIGHT, ID_BG_PICK, ID_BG_CLEAR,
     ID_LANG_ZH, ID_LANG_EN, ID_AUTORUN, ID_CONFIG, ID_FOLDER, ID_EXIT,
@@ -1054,7 +1317,8 @@ static void EnsureIni() {
         L"[Antigravity]\r\nEnabled=1\r\n; 官方文档：agy usage --json（Antigravity CLI v1.5.22+）\r\nCommand=agy usage --json\r\n\r\n"
         L"[Muse]\r\nEnabled=0\r\n; Meta Muse Code CLI；若命令不同请在此修改\r\nCommand=muse usage --json\r\n\r\n"
         L"[DeepSeek]\r\nEnabled=1\r\n; 留空则读取环境变量 DEEPSEEK_API_KEY\r\nApiKey=\r\n; 低余额阈值(默认10)；Budget>0 时同时显示进度条\r\nLowBalance=10\r\nBudget=0\r\n\r\n"
-        L"[Claude]\r\nEnabled=1\r\n; 留空 = %USERPROFILE%\\.claude\\.credentials.json\r\nCredentialsFile=\r\n; 可选：直接填 OAuth Token（或设环境变量 CLAUDE_CODE_OAUTH_TOKEN）\r\nAccessToken=\r\n";
+        L"[Claude]\r\nEnabled=1\r\n; 留空 = %USERPROFILE%\\.claude\\.credentials.json\r\nCredentialsFile=\r\n; 可选：直接填 OAuth Token（或设环境变量 CLAUDE_CODE_OAUTH_TOKEN）\r\nAccessToken=\r\n\r\n"
+        L"[Relay]\r\n; 中转站地址（如 https://usage.example.com，留空则不上传）\r\nUrl=\r\n; 写密钥（仅需 WriteKey，上传失败静默指数退避重试，不影响界面显示）\r\nWriteKey=\r\n; 是否启用后台上传（1=启用，0=关闭）\r\nUploadEnabled=0\r\nUploadIntervalMinutes=5\r\n; 可选：不上传的来源（逗号分隔，如 Muse；留空则上传全部已启用来源）\r\nExcludeSources=\r\n";
     HANDLE h = CreateFileW(g_ini.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
     DWORD w; WriteFile(h, text, (DWORD)(wcslen(text) * sizeof(wchar_t)), &w, nullptr); CloseHandle(h);
@@ -1071,6 +1335,11 @@ static void LoadConfig() {
     g_bgPath = IniStr(L"General", L"BackgroundImage", L"");
     g_width = std::min(600, std::max(200, IniInt(L"General", L"Width", 280)));
     g_cliMin = std::max(1, IniInt(L"General", L"CliRefreshMinutes", 5));
+    g_relayUrl = IniStr(L"Relay", L"Url", L"");
+    g_relayWriteKey = IniStr(L"Relay", L"WriteKey", L"");
+    g_relayUpload = IniInt(L"Relay", L"UploadEnabled", 0) != 0;
+    g_relayUploadMin = std::max(1, IniInt(L"Relay", L"UploadIntervalMinutes", 5));
+    g_relayExclude = IniStr(L"Relay", L"ExcludeSources", L"");
     if (g_hwnd) {
         SetWindowTextW(g_hwnd, Tr(L"额度监控", L"Usage Monitor"));
         SetWindowPos(g_hwnd, g_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1101,6 +1370,8 @@ static void LoadConfig() {
                 ns.res = os.res; ns.hasRes = os.hasRes; ns.busy = os.busy;
                 ns.lastStart = os.lastStart;
                 ns.codexPath = os.codexPath; ns.codexMt = os.codexMt;
+                ns.uploading = os.uploading; ns.lastUploadOk = os.lastUploadOk;
+                ns.nextUploadAfter = os.nextUploadAfter; ns.uploadFailCount = os.uploadFailCount;
                 break;
             }
         }
@@ -1180,14 +1451,23 @@ static void SetAutorun(bool on) {
 }
 
 // ============================================================ 获取调度
-struct Task { std::wstring key; int kind; std::wstring arg, arg2, raw, lastPath; FILETIME lastMt; double num1, num2; };
+struct Task {
+    std::wstring key; int kind; std::wstring arg, arg2, raw, lastPath; FILETIME lastMt; double num1, num2;
+    std::wstring fallbackJson;
+};
 struct FetchMsg { std::wstring key; Result res; };
+struct UploadTask { std::wstring key, url, writeKey; std::string source, body; };
+struct UploadDoneMsg { std::wstring key; bool ok; };
 
 static Result DoFetch(const Task& t) {
     if (t.kind == KIND_CODEX) return FetchCodex(t.arg, t.lastPath, t.lastMt);
     if (t.kind == KIND_DEEPSEEK) return FetchDeepSeek(t.arg, t.num1, t.num2);
     if (t.kind == KIND_CLAUDE) return FetchClaude(t.arg, t.arg2);
-    return FetchCli(t.arg, t.raw);
+    Result r = FetchCli(t.arg, t.raw);
+    if (r.ok && !t.fallbackJson.empty() && t.arg.find(L"muse-usage.json") != std::wstring::npos) {
+        if (time_t mt = FileMtimeUnix(t.fallbackJson)) r.dataTime = mt;
+    }
+    return r;
 }
 static DWORD WINAPI Worker(LPVOID p) {
     std::unique_ptr<Task> t((Task*)p);
@@ -1195,10 +1475,47 @@ static DWORD WINAPI Worker(LPVOID p) {
     if (!PostMessageW(g_hwnd, WM_APP_RESULT, 0, (LPARAM)msg)) delete msg;
     return 0;
 }
+static DWORD WINAPI UploadWorker(LPVOID p) {
+    std::unique_ptr<UploadTask> t((UploadTask*)p);
+    DWORD status = 0;
+    bool ok = UploadToRelay(t->url, t->writeKey, t->source, t->body, status);
+    UploadDoneMsg* msg = new UploadDoneMsg{ t->key, ok };
+    if (!PostMessageW(g_hwnd, WM_APP_UPLOAD_DONE, 0, (LPARAM)msg)) delete msg;
+    return 0;
+}
+static bool IsUploadExcluded(const std::wstring& key) {
+    if (g_relayExclude.empty()) return false;
+    size_t pos = 0;
+    while (pos <= g_relayExclude.size()) {
+        size_t comma = g_relayExclude.find(L',', pos);
+        std::wstring tok = (comma == std::wstring::npos) ? g_relayExclude.substr(pos) : g_relayExclude.substr(pos, comma - pos);
+        while (!tok.empty() && iswspace(tok.front())) tok.erase(0, 1);
+        while (!tok.empty() && iswspace(tok.back())) tok.pop_back();
+        if (!tok.empty() && _wcsicmp(tok.c_str(), key.c_str()) == 0) return true;
+        if (comma == std::wstring::npos) break;
+        pos = comma + 1;
+    }
+    return false;
+}
+static void MaybeStartUpload(Source& s, bool force = false) {
+    if (!g_relayUpload || g_relayUrl.empty() || g_relayWriteKey.empty()) return;
+    if (!s.enabled || !s.hasRes || !s.res.ok || s.res.items.empty() || s.uploading) return;
+    if (IsUploadExcluded(s.key)) return;
+    ULONGLONG now = GetTickCount64();
+    if (!force && now < s.nextUploadAfter) return;
+    std::string slug = SourceSlug(s.key);
+    std::string body = SerializeUnifiedJson(slug, s.res);
+    if (body.empty()) return;
+    UploadTask* t = new UploadTask{ s.key, g_relayUrl, g_relayWriteKey, std::move(slug), std::move(body) };
+    s.uploading = true;
+    HANDLE h = CreateThread(nullptr, 256 * 1024, UploadWorker, t, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    if (!h) { s.uploading = false; delete t; } else CloseHandle(h);
+}
 static Task MakeTask(int i, bool force) {
     Source& s = g_src[i];
     std::wstring raw = (s.kind == KIND_CLI) ? (g_dir + L"\\raw_" + s.key + L".txt") : L"";
-    Task t{ s.key, s.kind, s.arg, s.arg2, raw, force ? L"" : s.codexPath, s.codexMt, s.num1, s.num2 };
+    std::wstring fallbackJson = (s.key == L"Muse") ? (g_dir + L"\\muse-usage.json") : L"";
+    Task t{ s.key, s.kind, s.arg, s.arg2, raw, force ? L"" : s.codexPath, s.codexMt, s.num1, s.num2, fallbackJson };
     return t;
 }
 static void StartFetch(int i, bool force) {
@@ -1789,7 +2106,10 @@ static void ShowMenu(HWND hw, int x, int y) {
 }
 
 static void RefreshAll(bool force) {
-    for (int i = 0; i < (int)g_src.size(); ++i) StartFetch(i, force);
+    for (int i = 0; i < (int)g_src.size(); ++i) {
+        if (force) { g_src[i].nextUploadAfter = 0; g_src[i].uploadFailCount = 0; }
+        StartFetch(i, force);
+    }
     Relayout();
 }
 
@@ -1932,6 +2252,7 @@ static LRESULT CALLBACK WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         for (int i = 0; i < (int)g_src.size(); ++i) {
             Source& s = g_src[i];
             if (!s.hasRes || now - s.lastStart >= (ULONGLONG)g_cliMin * 60000ULL) StartFetch(i, false);
+            else if (s.hasRes && s.res.ok && !s.uploading && now >= s.nextUploadAfter) MaybeStartUpload(s, false);
         }
         RedrawLayered();                     // 更新倒计时
         return 0;
@@ -1939,9 +2260,35 @@ static LRESULT CALLBACK WndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_RESULT: {
         std::unique_ptr<FetchMsg> msg((FetchMsg*)lp);
         for (auto& s : g_src) {
-            if (s.key == msg->key) { s.busy = false; ApplyResult(s, std::move(msg->res)); break; }
+            if (s.key == msg->key) {
+                s.busy = false;
+                bool fetchOk = msg->res.ok;
+                ApplyResult(s, std::move(msg->res));
+                if (fetchOk) MaybeStartUpload(s, false);
+                break;
+            }
         }
         Relayout();
+        return 0;
+    }
+    case WM_APP_UPLOAD_DONE: {
+        std::unique_ptr<UploadDoneMsg> msg((UploadDoneMsg*)lp);
+        ULONGLONG now = GetTickCount64();
+        for (auto& s : g_src) {
+            if (s.key == msg->key) {
+                s.uploading = false;
+                if (msg->ok) {
+                    s.uploadFailCount = 0;
+                    s.lastUploadOk = now;
+                    s.nextUploadAfter = now + (ULONGLONG)g_relayUploadMin * 60000ULL;
+                } else {
+                    s.uploadFailCount = std::min(s.uploadFailCount + 1, 5);
+                    ULONGLONG backoff = std::min<ULONGLONG>(30ULL * 60000ULL, 60000ULL << (s.uploadFailCount - 1));
+                    s.nextUploadAfter = now + backoff;
+                }
+                break;
+            }
+        }
         return 0;
     }
     case WM_DPICHANGED: {
@@ -1970,13 +2317,20 @@ static void EnableEcoQoS() {
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof(st));
 }
 
-// 测试用：--render out.bmp  同步获取一次数据并输出截图
-static int RenderSnapshot(const wchar_t* path) {
+// 测试用：--render out.bmp [--upload]  同步获取一次数据并输出截图
+static int RenderSnapshot(const wchar_t* path, bool doUpload) {
     for (int i = 0; i < (int)g_src.size(); ++i) {
         if (!g_src[i].enabled) continue;
         if (g_src[i].kind == KIND_CLI) RefreshPath();
         Result r = DoFetch(MakeTask(i, true));
+        bool ok = r.ok;
         ApplyResult(g_src[i], std::move(r));
+        if (doUpload && ok && g_relayUpload && !g_relayUrl.empty() && !g_relayWriteKey.empty() && !IsUploadExcluded(g_src[i].key)) {
+            std::string slug = SourceSlug(g_src[i].key);
+            std::string body = SerializeUnifiedJson(slug, g_src[i].res);
+            DWORD st = 0;
+            UploadToRelay(g_relayUrl, g_relayWriteKey, slug, body, st);
+        }
     }
     g_dpi = 144; MakeFonts();
     HDC scr = GetDC(nullptr);
@@ -2026,15 +2380,17 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmdLine, int) {
 
     int argc; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc >= 3 && !wcscmp(argv[1], L"--render")) {
+        bool doUpload = false;
         for (int i = 3; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--light")) g_light = true;
             else if (!wcscmp(argv[i], L"--dark")) g_light = false;
             else if (!wcscmp(argv[i], L"--en")) g_en = true;
             else if (!wcscmp(argv[i], L"--compact")) g_compact = true;
+            else if (!wcscmp(argv[i], L"--upload")) doUpload = true;
             else if (!wcscmp(argv[i], L"--bgalpha") && i + 1 < argc) g_bgAlpha = std::min(255, std::max(0, _wtoi(argv[++i])));
             else if (!wcscmp(argv[i], L"--bg") && i + 1 < argc) g_bgPath = argv[++i];
         }
-        return RenderSnapshot(argv[2]);
+        return RenderSnapshot(argv[2], doUpload);
     }
 
     HANDLE mtx = CreateMutexW(nullptr, TRUE, L"Local\\UsageWidget_SingleInstance");

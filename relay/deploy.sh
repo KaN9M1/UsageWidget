@@ -145,7 +145,7 @@ if [[ -z "${HTTPS_MODE}" ]]; then
     case "${CHOICE:-1}" in
       1)
         HTTPS_MODE="caddy"
-        printf "    请输入绑定的完整域名（例如 usage.nolovenowar.top）: "
+        printf "    请输入绑定的完整域名（例如 usage.example.com）: "
         read -r DOMAIN || true
         ;;
       2)
