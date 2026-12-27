@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# UsageWidget Relay 一键部署 / 迁移恢复脚本 (Ubuntu / Debian)
-# 自动适配 systemd (完整 VPS) 与 supervisor (容器/tini 环境，如 Altare 免费节点)
-#
-# 用法:
-#   sudo bash deploy.sh
-#   # 可选：通过环境变量传入 Cloudflare Tunnel Token（避免写进命令历史）
-#   read -rs CF_TUNNEL_TOKEN && export CF_TUNNEL_TOKEN && sudo -E bash deploy.sh
+# UsageWidget Relay 一键部署 / 迁移恢复脚本 (Linux: Ubuntu/Debian 优先)
+# 支持两种 HTTPS 入口模式：
+#   1) 公网 80/443 + Caddy 自动 HTTPS（推荐：有公网 IP 的 VPS）
+#      用法: sudo RELAY_DOMAIN=usage.example.com bash deploy.sh
+#   2) Cloudflare Tunnel（无公网端口 / NAT 节点）
+#      用法: read -rs CF_TUNNEL_TOKEN && export CF_TUNNEL_TOKEN && sudo -E bash deploy.sh
+#   3) 仅部署本地服务（127.0.0.1:8787，自行用现有 Nginx/Caddy 反代）
+#      用法: sudo RELAY_HTTPS_MODE=none bash deploy.sh
 
 set -euo pipefail
 
@@ -32,16 +33,41 @@ if [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]] && [[ -d /run/sy
   HAS_SYSTEMD=1
 fi
 
-echo "==> [1/6] 检测环境: init=$(ps -p 1 -o comm= 2>/dev/null || echo unknown), systemd=${HAS_SYSTEMD}"
-
-echo "==> [2/6] 安装基础依赖 (python3, curl, ca-certificates${HAS_SYSTEMD:+, supervisor(按需)})"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-PKGS=(python3 curl ca-certificates)
-if [[ "${HAS_SYSTEMD}" -eq 0 ]]; then
-  PKGS+=(supervisor)
+PKG_MGR="none"
+if command -v apt-get >/dev/null 2>&1; then
+  PKG_MGR="apt"
+elif command -v dnf >/dev/null 2>&1; then
+  PKG_MGR="dnf"
+elif command -v yum >/dev/null 2>&1; then
+  PKG_MGR="yum"
 fi
-apt-get install -y --no-install-recommends "${PKGS[@]}" >/dev/null
+
+echo "==> [1/6] 检测环境: init=$(ps -p 1 -o comm= 2>/dev/null || echo unknown), systemd=${HAS_SYSTEMD}, pkg=${PKG_MGR}"
+
+echo "==> [2/6] 检查基础依赖 (python3, curl)"
+NEED_PKGS=()
+command -v python3 >/dev/null 2>&1 || NEED_PKGS+=(python3)
+command -v curl >/dev/null 2>&1 || NEED_PKGS+=(curl)
+if [[ "${HAS_SYSTEMD}" -eq 0 ]] && ! command -v supervisord >/dev/null 2>&1; then
+  NEED_PKGS+=(supervisor)
+fi
+
+if [[ "${#NEED_PKGS[@]}" -gt 0 ]]; then
+  case "${PKG_MGR}" in
+    apt)
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y --no-install-recommends "${NEED_PKGS[@]}" ca-certificates >/dev/null
+      ;;
+    dnf|yum)
+      "${PKG_MGR}" install -y "${NEED_PKGS[@]}" ca-certificates >/dev/null
+      ;;
+    *)
+      echo "[Error] 缺少依赖 (${NEED_PKGS[*]}) 且未识别包管理器，请手动安装后重试" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 echo "==> [3/6] 部署程序与目录权限"
 install -d -m 755 "${APP_DIR}"
@@ -98,36 +124,143 @@ else
   echo "    已保留现有 ${ENV_FILE}（不覆盖已有密钥）"
 fi
 
-echo "==> [5/6] 配置 Cloudflare Tunnel (cloudflared)"
+echo "==> [5/6] 配置 HTTPS 入口"
+HTTPS_MODE="${RELAY_HTTPS_MODE:-}"
+DOMAIN="${RELAY_DOMAIN:-}"
 ENABLE_CF=0
-if [[ -n "${CF_TUNNEL_TOKEN:-}" ]]; then
-  umask 077
-  printf 'TUNNEL_TOKEN=%s\n' "${CF_TUNNEL_TOKEN}" > "${CF_ENV_FILE}"
-  chmod 600 "${CF_ENV_FILE}"
-  ENABLE_CF=1
-elif [[ -f "${CF_ENV_FILE}" ]]; then
-  chmod 600 "${CF_ENV_FILE}"
-  ENABLE_CF=1
-elif [[ -t 0 ]]; then
-  echo "    如果你已在 Cloudflare Zero Trust 创建好 Tunnel，可直接粘贴 Token（输入不会回显，直接回车可跳过稍后再配）："
-  printf "    CF_TUNNEL_TOKEN: "
-  read -rs INPUT_TOKEN || true
-  echo ""
-  if [[ -n "${INPUT_TOKEN:-}" ]]; then
-    umask 077
-    printf 'TUNNEL_TOKEN=%s\n' "${INPUT_TOKEN}" > "${CF_ENV_FILE}"
-    chmod 600 "${CF_ENV_FILE}"
-    ENABLE_CF=1
+ENABLE_CADDY=0
+
+if [[ -z "${HTTPS_MODE}" ]]; then
+  if [[ -n "${DOMAIN}" ]]; then
+    HTTPS_MODE="caddy"
+  elif [[ -n "${CF_TUNNEL_TOKEN:-}" || -f "${CF_ENV_FILE}" ]]; then
+    HTTPS_MODE="tunnel"
+  elif [[ -t 0 ]]; then
+    echo "    请选择 HTTPS 入口方式："
+    echo "      1) Caddy 自动 HTTPS（推荐：有公网 80/443 端口且域名 A 记录指向本机）"
+    echo "      2) Cloudflare Tunnel（无公网 80/443 时使用）"
+    echo "      3) 跳过（仅启动 127.0.0.1:8787，自行用现有 Nginx/Caddy 反代）"
+    printf "    输入选项 [1/2/3] (默认 1): "
+    read -r CHOICE || true
+    case "${CHOICE:-1}" in
+      1)
+        HTTPS_MODE="caddy"
+        printf "    请输入绑定的完整域名（例如 usage.nolovenowar.top）: "
+        read -r DOMAIN || true
+        ;;
+      2)
+        HTTPS_MODE="tunnel"
+        ;;
+      *)
+        HTTPS_MODE="none"
+        ;;
+    esac
   else
-    echo "    已跳过 cloudflared 配置（后续可随时将 TUNNEL_TOKEN=... 写入 ${CF_ENV_FILE} 并重跑 deploy.sh）"
+    HTTPS_MODE="none"
   fi
 fi
 
-if [[ "${ENABLE_CF}" -eq 1 ]]; then
-  if [[ ! -x /usr/local/bin/cloudflared ]]; then
-    ARCH="$(dpkg --print-architecture)"
+if [[ "${HTTPS_MODE}" == "caddy" ]]; then
+  if [[ -z "${DOMAIN}" ]]; then
+    echo "[Error] 选择 Caddy 模式时必须提供域名 (RELAY_DOMAIN=usage.example.com)" >&2
+    exit 1
+  fi
+  # 检查 80/443 是否已被非 Caddy 进程占用（如 Nginx/Apache）
+  PORT_CONFLICT=""
+  if command -v ss >/dev/null 2>&1; then
+    OCC="$(ss -tlnp '( sport = :80 or sport = :443 )' 2>/dev/null | grep -v '^State' | grep -v 'caddy' || true)"
+    if [[ -n "${OCC}" ]]; then
+      PORT_CONFLICT="${OCC}"
+    fi
+  fi
+
+  if [[ -n "${PORT_CONFLICT}" ]]; then
+    echo "    [注意] 检测到本机 80/443 已被其他 Web 服务占用："
+    echo "${PORT_CONFLICT}"
+    echo "    为避免影响现有站点，已跳过自动安装 Caddy。请在你的现有 Nginx/反代中增加如下转发："
+    echo "      server_name ${DOMAIN};"
+    echo "      location / { proxy_pass http://127.0.0.1:8787; proxy_set_header X-Forwarded-For \$remote_addr; }"
+  else
+    if ! command -v caddy >/dev/null 2>&1; then
+      echo "    安装 Caddy..."
+      case "${PKG_MGR}" in
+        apt)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          if ! apt-get install -y --no-install-recommends caddy >/dev/null 2>&1; then
+            apt-get install -y --no-install-recommends debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null
+            curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+            curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+            apt-get update -qq
+            apt-get install -y caddy >/dev/null
+          fi
+          ;;
+        dnf|yum)
+          "${PKG_MGR}" install -y 'dnf-command(copr)' >/dev/null 2>&1 || true
+          "${PKG_MGR}" copr enable -y @caddy/caddy >/dev/null 2>&1 || true
+          "${PKG_MGR}" install -y caddy >/dev/null
+          ;;
+        *)
+          echo "[Error] 请先手动安装 Caddy 后重跑脚本" >&2
+          exit 1
+          ;;
+      esac
+    fi
+
+    install -d -m 755 /etc/caddy/conf.d
+    cat > /etc/caddy/conf.d/usage-relay.caddy <<EOF
+${DOMAIN} {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8787 {
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+EOF
+    if [[ ! -f /etc/caddy/Caddyfile ]]; then
+      printf 'import /etc/caddy/conf.d/*.caddy\n' > /etc/caddy/Caddyfile
+    elif ! grep -q '/etc/caddy/conf.d/\*\.caddy' /etc/caddy/Caddyfile; then
+      # 备份默认 Caddyfile；若是系统默认占位配置则直接替换，否则在末尾追加 import
+      cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak
+      if grep -q 'The Caddyfile is an easy way to configure' /etc/caddy/Caddyfile; then
+        printf 'import /etc/caddy/conf.d/*.caddy\n' > /etc/caddy/Caddyfile
+      else
+        printf '\nimport /etc/caddy/conf.d/*.caddy\n' >> /etc/caddy/Caddyfile
+      fi
+    fi
+
+    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+    ENABLE_CADDY=1
+    echo "    已生成 Caddy 配置: /etc/caddy/conf.d/usage-relay.caddy (${DOMAIN} -> 127.0.0.1:8787)"
+  fi
+elif [[ "${HTTPS_MODE}" == "tunnel" ]]; then
+  if [[ -n "${CF_TUNNEL_TOKEN:-}" ]]; then
+    umask 077
+    printf 'TUNNEL_TOKEN=%s\n' "${CF_TUNNEL_TOKEN}" > "${CF_ENV_FILE}"
+    chmod 600 "${CF_ENV_FILE}"
+    ENABLE_CF=1
+  elif [[ -f "${CF_ENV_FILE}" ]]; then
+    chmod 600 "${CF_ENV_FILE}"
+    ENABLE_CF=1
+  elif [[ -t 0 ]]; then
+    echo "    请输入 Cloudflare Tunnel Token（输入不会回显，直接回车可跳过）："
+    printf "    CF_TUNNEL_TOKEN: "
+    read -rs INPUT_TOKEN || true
+    echo ""
+    if [[ -n "${INPUT_TOKEN:-}" ]]; then
+      umask 077
+      printf 'TUNNEL_TOKEN=%s\n' "${INPUT_TOKEN}" > "${CF_ENV_FILE}"
+      chmod 600 "${CF_ENV_FILE}"
+      ENABLE_CF=1
+    fi
+  fi
+
+  if [[ "${ENABLE_CF}" -eq 1 && ! -x /usr/local/bin/cloudflared ]]; then
+    ARCH="$(uname -m)"
     case "${ARCH}" in
-      amd64|arm64|armhf|386) CF_ARCH="${ARCH}" ;;
+      x86_64|amd64) CF_ARCH="amd64" ;;
+      aarch64|arm64) CF_ARCH="arm64" ;;
+      armv7l|armhf) CF_ARCH="armhf" ;;
+      i386|i686) CF_ARCH="386" ;;
       *) echo "[Error] 不支持的架构: ${ARCH}" >&2; exit 1 ;;
     esac
     CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${CF_ARCH}"
@@ -136,6 +269,8 @@ if [[ "${ENABLE_CF}" -eq 1 ]]; then
     chmod 755 /usr/local/bin/cloudflared.tmp
     mv -f /usr/local/bin/cloudflared.tmp /usr/local/bin/cloudflared
   fi
+else
+  echo "    已跳过自动 HTTPS 配置（仅监听 127.0.0.1:8787）"
 fi
 
 echo "==> [6/6] 注册并启动托管服务"
@@ -144,6 +279,11 @@ if [[ "${HAS_SYSTEMD}" -eq 1 ]]; then
   systemctl daemon-reload
   systemctl enable --now usage-relay.service
   systemctl restart usage-relay.service
+
+  if [[ "${ENABLE_CADDY}" -eq 1 ]]; then
+    systemctl enable --now caddy.service
+    systemctl reload caddy.service || systemctl restart caddy.service
+  fi
 
   if [[ "${ENABLE_CF}" -eq 1 ]]; then
     install -m 644 "${SCRIPT_DIR}/usage-relay-cloudflared.service" /etc/systemd/system/usage-relay-cloudflared.service
@@ -169,6 +309,24 @@ stderr_logfile=${LOG_DIR}/supervisor-relay.err.log
 stderr_logfile_maxbytes=2MB
 stderr_logfile_backups=3
 EOF
+
+  if [[ "${ENABLE_CADDY}" -eq 1 ]]; then
+    cat > /etc/supervisor/conf.d/usage-relay-caddy.conf <<EOF
+[program:usage-relay-caddy]
+command=/usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+autostart=true
+autorestart=true
+startsecs=3
+stopasgroup=true
+killasgroup=true
+stdout_logfile=${LOG_DIR}/caddy.out.log
+stdout_logfile_maxbytes=2MB
+stdout_logfile_backups=3
+stderr_logfile=${LOG_DIR}/caddy.err.log
+stderr_logfile_maxbytes=2MB
+stderr_logfile_backups=3
+EOF
+  fi
 
   if [[ "${ENABLE_CF}" -eq 1 ]]; then
     cat > /etc/supervisor/conf.d/usage-relay-cloudflared.conf <<EOF
@@ -196,6 +354,9 @@ EOF
   supervisorctl reread >/dev/null
   supervisorctl update >/dev/null
   supervisorctl restart usage-relay >/dev/null
+  if [[ "${ENABLE_CADDY}" -eq 1 ]]; then
+    supervisorctl restart usage-relay-caddy >/dev/null || true
+  fi
   if [[ "${ENABLE_CF}" -eq 1 ]]; then
     supervisorctl restart usage-relay-cloudflared >/dev/null || true
   fi
@@ -214,10 +375,12 @@ case "${CMD}" in
   start)
     if [[ "${HAS_SYSTEMD}" -eq 1 ]]; then
       systemctl start usage-relay
+      [[ -f /etc/caddy/conf.d/usage-relay.caddy ]] && systemctl start caddy || true
       [[ -f /etc/systemd/system/usage-relay-cloudflared.service ]] && systemctl start usage-relay-cloudflared || true
     else
       supervisorctl status >/dev/null 2>&1 || supervisord -c /etc/supervisor/supervisord.conf
       supervisorctl start usage-relay || true
+      [[ -f /etc/supervisor/conf.d/usage-relay-caddy.conf ]] && supervisorctl start usage-relay-caddy || true
       [[ -f /etc/supervisor/conf.d/usage-relay-cloudflared.conf ]] && supervisorctl start usage-relay-cloudflared || true
     fi
     ;;
@@ -233,16 +396,21 @@ case "${CMD}" in
   restart)
     if [[ "${HAS_SYSTEMD}" -eq 1 ]]; then
       systemctl restart usage-relay
+      [[ -f /etc/caddy/conf.d/usage-relay.caddy ]] && systemctl reload caddy || true
       [[ -f /etc/systemd/system/usage-relay-cloudflared.service ]] && systemctl restart usage-relay-cloudflared || true
     else
       supervisorctl status >/dev/null 2>&1 || supervisord -c /etc/supervisor/supervisord.conf
       supervisorctl restart usage-relay
+      [[ -f /etc/supervisor/conf.d/usage-relay-caddy.conf ]] && supervisorctl restart usage-relay-caddy || true
       [[ -f /etc/supervisor/conf.d/usage-relay-cloudflared.conf ]] && supervisorctl restart usage-relay-cloudflared || true
     fi
     ;;
   status)
     if [[ "${HAS_SYSTEMD}" -eq 1 ]]; then
-      systemctl --no-pager status usage-relay usage-relay-cloudflared 2>/dev/null || systemctl --no-pager status usage-relay
+      SVCS=(usage-relay)
+      [[ -f /etc/caddy/conf.d/usage-relay.caddy ]] && SVCS+=(caddy)
+      [[ -f /etc/systemd/system/usage-relay-cloudflared.service ]] && SVCS+=(usage-relay-cloudflared)
+      systemctl --no-pager status "${SVCS[@]}"
     else
       supervisorctl status
     fi
@@ -288,9 +456,13 @@ if [[ "${GENERATED_NEW_KEYS}" -eq 1 ]]; then
   echo "======================================================================"
 fi
 
+if [[ "${ENABLE_CADDY}" -eq 1 ]]; then
+  echo ""
+  echo "[HTTPS] Caddy 已配置 ${DOMAIN} 自动申请/续期 HTTPS 证书。"
+  echo "        请确保：1) DNS A 记录 ${DOMAIN} 已指向本机公网 IP；2) 防火墙/安全组已放行 80/tcp 和 443/tcp。"
+fi
+
 if [[ "${HAS_SYSTEMD}" -eq 0 ]]; then
   echo ""
-  echo "[提示] 当前为容器/tini 环境（无 systemd），已使用 supervisor 托管崩溃自动重启。"
-  echo "       若从面板重启容器后发现服务未自动拉起，请登录执行: usage-relay-ctl start"
-  echo "       （若 Altare 面板支持自定义启动命令，可配置开机执行 supervisord -c /etc/supervisor/supervisord.conf）"
+  echo "[提示] 当前为非 systemd 容器环境，已使用 supervisor 托管崩溃自动重启。"
 fi
