@@ -6,7 +6,7 @@
 
 ## 1. 基本信息与密钥存放规范
 
-- **中转站地址**：`https://usage.nolovenowar.top`（如后续更换域名，以用户最新配置为准）
+- **中转站地址**：`https://usage.example.top`（如后续更换域名，以用户最新配置为准）
 - **所需密钥**：Muse 只需 **读密钥（`RELAY_READ_KEY`）**，仅用于 `GET` 查询，无写入权限。
 - **密钥存放位置（严禁写进代码、日志、聊天记录或 Git 仓库）**：
   - 推荐存入环境变量 `USAGE_RELAY_READ_KEY`，或单独的受保护本地文件（如 `~/.config/usage-relay/read.key`，权限 `chmod 600`），运行时读取；
